@@ -251,6 +251,51 @@ struct Engine {
 unsafe impl Send for Engine {}
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+/// Last routes from the host (re-applied after installing the driver).
+static LAST: Mutex<Option<(Routes, Vec<u8>, u16, u32, String)>> = Mutex::new(None);
+
+const MIC_DRIVER_PORT: u16 = 24815;
+const MIC_DRIVER_PATH: &str = "/Library/Audio/Plug-Ins/HAL/monkvmMic.driver";
+pub const MIC_MISSING: &str = "Mac'te sanal mikrofon kurulu değil: Mac'teki monkvm panelinden \"Kur\"a bas";
+
+pub fn mic_driver_installed() -> bool {
+    std::path::Path::new(MIC_DRIVER_PATH).exists()
+}
+
+/// Copy the bundled driver into the system (one administrator prompt) and
+/// restart Core Audio so it appears.  Runs off the main thread.
+pub fn install_mic_driver(done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    std::thread::spawn(move || {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let res = exe.parent().and_then(|p| p.parent()).map(|c| c.join("Resources/monkvmMic.driver"));
+        let Some(src) = res.filter(|p| p.exists()) else {
+            return done(Err("sürücü bu sürümde yok".into()));
+        };
+        let q = |p: &str| p.replace('\'', "'\\''");
+        let script = format!(
+            "mkdir -p /Library/Audio/Plug-Ins/HAL && rm -rf '{dst}' && cp -R '{src}' '{dst}' && chown -R root:wheel '{dst}' && (launchctl kickstart -k system/com.apple.audio.coreaudiod || killall coreaudiod)",
+            dst = MIC_DRIVER_PATH,
+            src = q(&src.to_string_lossy())
+        );
+        let apple = format!(
+            "do shell script \"{}\" with administrator privileges with prompt \"monkvm, Windows'taki mikrofonu Mac'te kullanabilmek için sanal mikrofon kuracak.\"",
+            script.replace('\\', "\\\\").replace('"', "\\\"")
+        );
+        let out = std::process::Command::new("osascript").args(["-e", &apple]).output();
+        match out {
+            Ok(o) if o.status.success() => {
+                info!("mic driver installed");
+                std::thread::sleep(Duration::from_secs(2));
+                if let Some((r, k, p, b, m)) = LAST.lock().unwrap().clone() {
+                    apply(r, &k, p, b, &m);
+                }
+                done(Ok(()))
+            }
+            Ok(o) => done(Err(String::from_utf8_lossy(&o.stderr).trim().to_string())),
+            Err(e) => done(Err(e.to_string())),
+        }
+    });
+}
 static HOST_IP: Mutex<Option<IpAddr>> = Mutex::new(None);
 
 pub fn set_host_ip(ip: Option<IpAddr>) {
@@ -277,6 +322,7 @@ fn state(ok: bool, text: String) {
 
 /// Apply routes from the host.
 pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: &str) {
+    *LAST.lock().unwrap() = Some((routes.clone(), key.to_vec(), port, buffer_ms, mic_device.to_string()));
     stop();
     if !routes.any() {
         return;
@@ -310,22 +356,44 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
         }));
     }
     if routes.mic_to_mac {
-        let rx = sh.clone();
-        eng.threads.push(std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            while !rx.stop.load(Ordering::Relaxed) {
-                let Ok((n, _)) = rx.sock.recv_from(&mut buf) else { continue };
-                if let Some((K_MIC, seq, s)) = rx.crypto.open(&buf[..n]) {
-                    rx.mic.lock().unwrap().push(seq, &s);
+        if mic_driver_installed() {
+            // Our own driver ("monkvm Mikrofon") does its own buffering:
+            // forward the decrypted PCM to it on the loopback interface.
+            let rx = sh.clone();
+            eng.threads.push(std::thread::spawn(move || {
+                let Ok(fwd) = UdpSocket::bind(("127.0.0.1", 0)) else { return };
+                let mut buf = [0u8; 4096];
+                let mut pcm = Vec::with_capacity(FRAMES * 2);
+                while !rx.stop.load(Ordering::Relaxed) {
+                    let Ok((n, _)) = rx.sock.recv_from(&mut buf) else { continue };
+                    if let Some((K_MIC, _, s)) = rx.crypto.open(&buf[..n]) {
+                        pcm.clear();
+                        for v in &s {
+                            pcm.extend_from_slice(&v.to_le_bytes());
+                        }
+                        let _ = fwd.send_to(&pcm, ("127.0.0.1", MIC_DRIVER_PORT));
+                    }
                 }
+            }));
+            state(true, "mikrofon -> monkvm Mikrofon".into());
+        } else {
+            let rx = sh.clone();
+            eng.threads.push(std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while !rx.stop.load(Ordering::Relaxed) {
+                    let Ok((n, _)) = rx.sock.recv_from(&mut buf) else { continue };
+                    if let Some((K_MIC, seq, s)) = rx.crypto.open(&buf[..n]) {
+                        rx.mic.lock().unwrap().push(seq, &s);
+                    }
+                }
+            }));
+            match unsafe { start_mic(&sh, mic_device) } {
+                Ok((m, name)) => {
+                    eng.mic = Some(m);
+                    state(true, format!("mikrofon -> {name}"));
+                }
+                Err(_) => state(false, MIC_MISSING.into()),
             }
-        }));
-        match unsafe { start_mic(&sh, mic_device) } {
-            Ok((m, name)) => {
-                eng.mic = Some(m);
-                state(true, format!("mikrofon -> {name}"));
-            }
-            Err(e) => state(false, e),
         }
     }
     if routes.out_to_mac {

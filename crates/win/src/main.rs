@@ -25,6 +25,8 @@ mod hub;
 #[cfg(windows)]
 mod input;
 #[cfg(windows)]
+mod mute;
+#[cfg(windows)]
 mod net_host;
 #[cfg(windows)]
 mod panel;
@@ -225,6 +227,7 @@ mod app {
             }
         }
         monkvm_core::logger::init(dir.clone());
+        crate::mute::init(dir.clone());
         info!("monkvm {} starting, config {}", monkvm_core::VERSION, cfg_path.display());
         let (bindings, errs) = cfg.bindings();
         for e in &errs {
@@ -269,6 +272,7 @@ mod app {
 
         crate::tray::run(shared.clone()); // returns on quit
         quit(&shared);
+        crate::mute::restore_now();
         let _ = input.join();
         info!("bye");
     }

@@ -75,22 +75,31 @@ pub fn apply(shared: &Arc<Shared>) {
         buffer_ms: cfg.buffer_ms,
         mic_device: cfg.mac_mic_device.clone(),
     });
+    crate::mute::set(routes.out_to_mac && cfg.output == "maconly");
     info!("audio routes: output={} mic={}", cfg.output, cfg.mic);
     let _ = tx().lock().unwrap().send(Cmd::Apply(routes, key, cfg));
 }
 
 /// Change routes (from a hotkey or a menu), save them, apply.
 pub fn set_route(shared: &Arc<Shared>, output: SourceOp, mic: SourceOp) {
+    set_route_mode(shared, output, mic, None)
+}
+
+/// Like `set_route`; `mode` sets the headset output directly ("win", "mac", "maconly").
+pub fn set_route_mode(shared: &Arc<Shared>, output: SourceOp, mic: SourceOp, mode: Option<&str>) {
     fn step(cur: &str, op: SourceOp) -> String {
         match op {
             SourceOp::Keep => cur.to_string(),
             SourceOp::Set(c) => if c == Computer::Mac { "mac" } else { "win" }.to_string(),
-            SourceOp::Toggle => if cur == "mac" { "win" } else { "mac" }.to_string(),
+            SourceOp::Toggle => if cur == "win" { "mac" } else { "win" }.to_string(),
         }
     }
     {
         let mut cfg = shared.cfg.write().unwrap();
-        let o = step(&cfg.audio.output, output);
+        let o = match mode {
+            Some(m @ ("win" | "mac" | "maconly")) => m.to_string(),
+            _ => step(&cfg.audio.output, output),
+        };
         let m = step(&cfg.audio.mic, mic);
         if o == cfg.audio.output && m == cfg.audio.mic {
             return;

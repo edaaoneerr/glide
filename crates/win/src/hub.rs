@@ -597,7 +597,7 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
         "audio" => {
             let o = v["output"].as_str().map(to_op).unwrap_or(SourceOp::Keep);
             let m = v["mic"].as_str().map(to_op).unwrap_or(SourceOp::Keep);
-            crate::audio::set_route(shared, o, m);
+            crate::audio::set_route_mode(shared, o, m, v["output"].as_str());
         }
         "run" => {
             if let Some(i) = v["index"].as_u64() {

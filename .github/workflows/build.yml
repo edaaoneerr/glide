@@ -50,6 +50,23 @@ jobs:
           lipo -create -output $APP/Contents/MacOS/monkvm-mac \
             target/aarch64-apple-darwin/release/monkvm-mac \
             target/x86_64-apple-darwin/release/monkvm-mac
+      - name: Virtual microphone driver (libASPL, MIT)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v3.1.2 https://github.com/gavv/libASPL.git $RUNNER_TEMP/libASPL
+          cmake -S packaging/macos/mic-driver -B $RUNNER_TEMP/mic-build \
+            -DLIBASPL_SOURCE_DIR=$RUNNER_TEMP/libASPL \
+            "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build $RUNNER_TEMP/mic-build --config Release -j 4
+          DRV=$(find $RUNNER_TEMP/mic-build -maxdepth 3 -name monkvmMic.driver -type d | head -1)
+          test -n "$DRV"
+          mkdir -p dist/monkvm.app/Contents/Resources/licenses
+          cp -R "$DRV" dist/monkvm.app/Contents/Resources/
+          cp $RUNNER_TEMP/libASPL/LICENSE dist/monkvm.app/Contents/Resources/licenses/libASPL-LICENSE.txt
+          codesign --force --sign - --identifier com.monkvm.mic dist/monkvm.app/Contents/Resources/monkvmMic.driver
+          lipo -info dist/monkvm.app/Contents/Resources/monkvmMic.driver/Contents/MacOS/monkvmMic
       - name: Sign (Developer ID + notarize when secrets exist, else ad-hoc)
         env:
           CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
@@ -62,7 +79,7 @@ jobs:
           APP=dist/monkvm.app
           if [ -z "${CERT_P12:-}" ]; then
             echo "No signing secrets: ad-hoc signature"
-            codesign --force --deep --sign - --identifier com.monkvm.agent -r='designated => identifier "com.monkvm.agent"' $APP
+            codesign --force --sign - --identifier com.monkvm.agent -r='designated => identifier "com.monkvm.agent"' $APP
           else
             KC=$RUNNER_TEMP/sign.keychain-db
             KCPW=$(uuidgen)
@@ -81,9 +98,13 @@ jobs:
             ID=$(security find-identity -v -p codesigning $KC | grep "Developer ID Application" | head -1 | awk '{print $2}' || true)
             if [ -z "$ID" ]; then
               echo "::warning::No valid 'Developer ID Application' identity in MACOS_CERT_P12 (export the certificate together with its private key). Falling back to ad-hoc signing."
-              codesign --force --deep --sign - --identifier com.monkvm.agent -r='designated => identifier "com.monkvm.agent"' $APP
+              codesign --force --sign - --identifier com.monkvm.agent -r='designated => identifier "com.monkvm.agent"' $APP
               cd dist && ditto -c -k --keepParent monkvm.app monkvm-mac.zip
               exit 0
+            fi
+            DRV=$APP/Contents/Resources/monkvmMic.driver
+            if [ -d "$DRV" ]; then
+              codesign --force --options runtime --timestamp --sign "$ID" --identifier com.monkvm.mic "$DRV"
             fi
             codesign --force --options runtime --timestamp \
               --entitlements packaging/macos/entitlements.plist --sign "$ID" $APP

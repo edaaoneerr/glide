@@ -26,6 +26,7 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 static CLOSE_GEN: AtomicU64 = AtomicU64::new(0);
 /// Last state JSON from Windows (None = not connected).
 static REMOTE: Mutex<Option<serde_json::Value>> = Mutex::new(None);
+static MIC_NOTE: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn is_open() -> bool {
     OPEN.load(Ordering::Relaxed)
@@ -202,6 +203,10 @@ pub unsafe fn render() {
     }
     v["found"] = crate::pairing::found();
     v["need_pairing"] = (!st.connected).into();
+    v["mic_driver"] = crate::audio::mic_driver_installed().into();
+    if let Some(n) = MIC_NOTE.lock().unwrap().clone() {
+        v["audio"]["note"] = n.into();
+    }
     let js = format!("window.monkvm && monkvm.update({v})");
     msg!((); w, "evaluateJavaScript:completionHandler:", nsstring(&js) => Id, null_mut::<c_void>() => Id);
 }
@@ -231,6 +236,17 @@ extern "C" fn on_script(_this: Id, _cmd: Sel, _ucc: Id, message: Id) {
                 render();
             }
             "discover" => crate::pairing::discover(),
+            "install_mic" => {
+                *MIC_NOTE.lock().unwrap() = Some("Sanal mikrofon kuruluyor…".into());
+                render();
+                crate::audio::install_mic_driver(|r| {
+                    *MIC_NOTE.lock().unwrap() = match r {
+                        Ok(()) => None,
+                        Err(e) => Some(format!("Kurulamadı: {e}")),
+                    };
+                    on_main(Box::new(|| render()));
+                });
+            }
             "pair_start" => {
                 if let Some(ip) = v["ip"].as_str() {
                     crate::pairing::start(ip.to_string(), v["port"].as_u64().unwrap_or(0) as u16);

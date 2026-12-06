@@ -190,7 +190,7 @@ unsafe fn menu(hwnd: HWND) {
     {
         let a = sh.cfg.read().unwrap().audio.clone();
         let flags = if sh.connected() { 0 } else { MF_GRAYED };
-        add(ID_AUDIO_OUT, "Kulaklıkta Mac sesini çal", flags | if a.output == "mac" { MF_CHECKED } else { 0 });
+        add(ID_AUDIO_OUT, "Kulaklıkta Mac sesini çal", flags | if a.output != "win" { MF_CHECKED } else { 0 });
         add(ID_AUDIO_MIC, "Mikrofonu Mac'e ver", flags | if a.mic == "mac" { MF_CHECKED } else { 0 });
     }
     AppendMenuW(m, MF_SEPARATOR, 0, null());

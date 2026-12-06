@@ -51,7 +51,8 @@ impl Default for WindowsOpts {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioCfg {
-    /// Where the headset output listens: "win" or "mac".
+    /// What the headset plays: "win" (only Windows), "mac" (Windows + Mac,
+    /// the default) or "maconly" (only Mac: Windows app sounds are muted).
     pub output: String,
     /// Where the headset microphone goes: "win" or "mac".
     pub mic: String,
@@ -68,7 +69,7 @@ pub struct AudioCfg {
 impl Default for AudioCfg {
     fn default() -> Self {
         AudioCfg {
-            output: "win".into(),
+            output: "mac".into(),
             mic: "win".into(),
             win_output_device: String::new(),
             win_input_device: String::new(),
@@ -81,7 +82,7 @@ impl Default for AudioCfg {
 
 impl AudioCfg {
     pub fn routes(&self) -> crate::audio::Routes {
-        crate::audio::Routes { out_to_mac: self.output == "mac", mic_to_mac: self.mic == "mac" }
+        crate::audio::Routes { out_to_mac: self.output == "mac" || self.output == "maconly", mic_to_mac: self.mic == "mac" }
     }
 }
 
