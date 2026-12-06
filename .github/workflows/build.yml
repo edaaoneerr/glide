@@ -42,7 +42,7 @@ jobs:
       - run: |
           cargo build --release -p monkvm-mac --target aarch64-apple-darwin
           cargo build --release -p monkvm-mac --target x86_64-apple-darwin
-      - name: Universal .app bundle (ad-hoc signed)
+      - name: Universal .app bundle
         run: |
           APP=dist/monkvm.app
           mkdir -p $APP/Contents/MacOS
@@ -50,7 +50,42 @@ jobs:
           lipo -create -output $APP/Contents/MacOS/monkvm-mac \
             target/aarch64-apple-darwin/release/monkvm-mac \
             target/x86_64-apple-darwin/release/monkvm-mac
-          codesign --force --deep --sign - $APP
+      - name: Sign (Developer ID + notarize when secrets exist, else ad-hoc)
+        env:
+          CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          CERT_PW: ${{ secrets.MACOS_CERT_PASSWORD }}
+          NOTARY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          APP=dist/monkvm.app
+          if [ -z "${CERT_P12:-}" ]; then
+            echo "No signing secrets: ad-hoc signature"
+            codesign --force --deep --sign - $APP
+          else
+            KC=$RUNNER_TEMP/sign.keychain-db
+            KCPW=$(uuidgen)
+            echo "$CERT_P12" | base64 --decode > $RUNNER_TEMP/cert.p12
+            security create-keychain -p "$KCPW" $KC
+            security set-keychain-settings -lut 3600 $KC
+            security unlock-keychain -p "$KCPW" $KC
+            security import $RUNNER_TEMP/cert.p12 -k $KC -P "$CERT_PW" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$KCPW" $KC >/dev/null
+            security list-keychains -d user -s $KC $(security list-keychains -d user | tr -d '"')
+            ID=$(security find-identity -v -p codesigning $KC | grep "Developer ID Application" | head -1 | awk '{print $2}')
+            codesign --force --options runtime --timestamp \
+              --entitlements packaging/macos/entitlements.plist --sign "$ID" $APP
+            codesign --verify --strict --verbose=2 $APP
+            if [ -n "${NOTARY_P8:-}" ]; then
+              echo "$NOTARY_P8" | base64 --decode > $RUNNER_TEMP/key.p8
+              ditto -c -k --keepParent $APP $RUNNER_TEMP/notarize.zip
+              xcrun notarytool submit $RUNNER_TEMP/notarize.zip --wait \
+                --key $RUNNER_TEMP/key.p8 --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
+              xcrun stapler staple $APP
+              spctl --assess --type execute --verbose $APP
+            fi
+          fi
           cd dist && ditto -c -k --keepParent monkvm.app monkvm-mac.zip
       - uses: actions/upload-artifact@v4
         with:
