@@ -11,22 +11,17 @@ use crate::shared::*;
 use monkvm_core::layout::{Computer, Rect};
 use monkvm_core::{info, warn};
 use std::collections::HashMap;
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// Windows we moved: hwnd -> (display key it came from, its normal rect there).
 static MOVED: Mutex<Option<HashMap<isize, (String, RECT)>>> = Mutex::new(None);
 static BUSY: Mutex<()> = Mutex::new(());
-const PRIMARY_ENABLED: bool = false;
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+const PRIMARY_ENABLED: bool = true;
 
 pub fn after_switch(shared: &Arc<Shared>) {
     let sh = shared.clone();
@@ -35,9 +30,8 @@ pub fn after_switch(shared: &Arc<Shared>) {
         // Let the monitors settle (the switch itself is ~60 ms).
         std::thread::sleep(Duration::from_millis(300));
         let cfg = sh.cfg.read().unwrap().clone();
-        // Changing the Windows main display is switched off: on the real PC
-        // it left the layout half-applied (DISP_CHANGE_FAILED going back to
-        // the LG) and broke NVAPI switching.  Needs a SetDisplayConfig rework.
+        // (The first version used ChangeDisplaySettingsEx per display and could
+        // leave the layout half-applied; this one is a single SetDisplayConfig.)
         if cfg.windows.primary_follows && PRIMARY_ENABLED {
             if set_primary(&sh, &cfg.mac.primary) {
                 // Wait for Windows to apply the new layout, then re-read it.
@@ -77,39 +71,75 @@ fn set_primary(sh: &Shared, want: &str) -> bool {
         .or_else(|| vis.first())
         .copied();
     let Some(t) = target else { return false };
-    if t.2.x == 0.0 && t.2.y == 0.0 {
+    if t.1.is_empty() {
         return false;
     }
-    let (ox, oy) = (t.2.x as i32, t.2.y as i32);
-    unsafe {
-        let mut ok = true;
-        for d in &ds {
-            if d.1.is_empty() {
-                continue;
-            }
-            let name = wide(&d.1);
-            let mut dm: DEVMODEW = std::mem::zeroed();
-            dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
-            if EnumDisplaySettingsW(name.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) == 0 {
-                ok = false;
-                continue;
-            }
-            dm.Anonymous1.Anonymous2.dmPosition = POINTL { x: d.2.x as i32 - ox, y: d.2.y as i32 - oy };
-            dm.dmFields = DM_POSITION;
-            let mut flags = CDS_UPDATEREGISTRY | CDS_NORESET;
-            if d.0 == t.0 {
-                flags |= CDS_SET_PRIMARY;
-            }
-            let r = ChangeDisplaySettingsExW(name.as_ptr(), &dm, null_mut(), flags, null());
-            if r != DISP_CHANGE_SUCCESSFUL {
-                warn!("primary: {} -> {r}", d.1);
-                ok = false;
+    unsafe { make_primary(&t.1, &t.0) }
+}
+
+/// Make a display primary with SetDisplayConfig: the new primary must sit at
+/// 0,0, so every active display is shifted by the same amount in one atomic
+/// change (the relative layout stays exactly as the user arranged it).
+unsafe fn make_primary(gdi: &str, key: &str) -> bool {
+    use windows_sys::Win32::Devices::Display::*;
+    let (mut np, mut nm) = (0u32, 0u32);
+    if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) != 0 {
+        return false;
+    }
+    let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = vec![std::mem::zeroed(); np as usize];
+    let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = vec![std::mem::zeroed(); nm as usize];
+    let r = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), null_mut());
+    if r != 0 {
+        warn!("primary: QueryDisplayConfig = {r}");
+        return false;
+    }
+    paths.truncate(np as usize);
+    modes.truncate(nm as usize);
+    let mut origin = None;
+    for p in &paths {
+        let mut sn: DISPLAYCONFIG_SOURCE_DEVICE_NAME = std::mem::zeroed();
+        sn.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        sn.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+        sn.header.adapterId = p.sourceInfo.adapterId;
+        sn.header.id = p.sourceInfo.id;
+        if DisplayConfigGetDeviceInfo(&mut sn.header) != 0 {
+            continue;
+        }
+        let n = sn.viewGdiDeviceName.iter().position(|&c| c == 0).unwrap_or(sn.viewGdiDeviceName.len());
+        let name = String::from_utf16_lossy(&sn.viewGdiDeviceName[..n]);
+        if !name.eq_ignore_ascii_case(gdi) {
+            continue;
+        }
+        let idx = p.sourceInfo.Anonymous.modeInfoIdx as usize;
+        if let Some(m) = modes.get(idx) {
+            if m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+                origin = Some(m.Anonymous.sourceMode.position);
             }
         }
-        let r = ChangeDisplaySettingsExW(null(), null(), null_mut(), 0, null());
-        info!("main display -> {} ({}) ok={}", t.0, t.1, ok && r == DISP_CHANGE_SUCCESSFUL);
-        ok && r == DISP_CHANGE_SUCCESSFUL
+        break;
     }
+    let Some(o) = origin else {
+        warn!("primary: {gdi} not found in the active display config");
+        return false;
+    };
+    if o.x == 0 && o.y == 0 {
+        return false; // already primary
+    }
+    for m in modes.iter_mut() {
+        if m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+            m.Anonymous.sourceMode.position.x -= o.x;
+            m.Anonymous.sourceMode.position.y -= o.y;
+        }
+    }
+    let r = SetDisplayConfig(
+        np,
+        paths.as_ptr(),
+        nm,
+        modes.as_mut_ptr(),
+        SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_ALLOW_CHANGES,
+    );
+    info!("main display -> {key} ({gdi}) shift {},{} result={r}", -o.x, -o.y);
+    r == 0
 }
 
 struct Top {
