@@ -234,7 +234,7 @@ html.opaque .panel { background: #f4f4f7; }
       <div class="card">
         <div class="row">
           <div class="ico" style="background:#34c759"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"/></svg></div>
-          <div class="grow">Bilgisayar açılınca başlat<small>monkvm oturum açınca kendiliğinden çalışır</small></div>
+          <div class="grow">Bilgisayar açılınca başlat<small>Oturum açınca monkvm kendiliğinden çalışır</small></div>
           <div class="seg" id="autoseg"><button data-v="off">Kapalı</button><button data-v="on">Açık</button></div>
         </div>
       </div>
@@ -313,7 +313,6 @@ function render() {
   $("updbtn").hidden = !U.available || U.busy;
   $("updbtn").onclick = () => send({ cmd: "update" });
   $("autost").textContent = S.autostart ? "✓" : "";
-  $("gensec").hidden = S.here === "mac";
   seg($("autoseg"), S.autostart ? "on" : "off", true, () => send({ cmd: "autostart" }));
 
   // Mac: pairing / finding Windows when not connected
