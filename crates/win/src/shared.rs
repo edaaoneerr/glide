@@ -33,6 +33,7 @@ pub enum Event {
     Resumed,
     ReloadConfig,
     LocalClipboard(String),
+    LocalClipboardRich(monkvm_core::clip::ClipData),
     Quit,
 }
 

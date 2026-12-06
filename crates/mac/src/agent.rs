@@ -180,6 +180,28 @@ fn session(host: &str, key: &[u8; 32], hb: u64) -> Result<(), String> {
     }
 }
 
+/// Image clipboard to Windows in paced chunks (never stalls input traffic).
+fn send_clip_rich(d: monkvm_core::clip::ClipData) {
+    use std::sync::atomic::AtomicU32;
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    let size = d.size();
+    let Some(parts) = monkvm_core::clip::split(&d) else {
+        warn!("clipboard image too large ({size} bytes), not sent");
+        return;
+    };
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let _ = std::thread::Builder::new().name("clip-send".into()).spawn(move || {
+        let n = parts.len();
+        for (last, data) in parts {
+            send(AgentMsg::ClipChunk { id, last, data });
+            if !last {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        info!("clipboard image sent ({size} bytes, {n} chunks)");
+    });
+}
+
 fn handle(m: HostMsg) {
     let a = get();
     match m {
@@ -198,7 +220,9 @@ fn handle(m: HostMsg) {
             // Leaving the Mac: hand our clipboard to Windows if it changed.
             let cc = clipboard::change_count();
             if a.clip_seen.swap(cc, Ordering::Relaxed) != cc {
-                if let Some(t) = clipboard::get() {
+                if let Some(d) = clipboard::get_rich() {
+                    send_clip_rich(d);
+                } else if let Some(t) = clipboard::get() {
                     if a.clip_echo.lock().unwrap().as_deref() != Some(t.as_str()) {
                         send(AgentMsg::Clipboard { text: t });
                     }
@@ -212,6 +236,18 @@ fn handle(m: HostMsg) {
                 inj.park = park;
             }
             update_confine();
+        }
+        HostMsg::ClipChunk { id, last, data } => {
+            static ASM: Mutex<Option<monkvm_core::clip::Assembler>> = Mutex::new(None);
+            let done = ASM.lock().unwrap().get_or_insert_with(Default::default).push(id, last, &data);
+            if let Some(d) = done {
+                clipboard::set_rich(&d);
+                if let Some(t) = &d.text {
+                    *a.clip_echo.lock().unwrap() = Some(t.clone());
+                }
+                a.clip_seen.store(clipboard::change_count(), Ordering::Relaxed);
+                info!("clipboard image set ({} bytes)", d.size());
+            }
         }
         HostMsg::Clipboard { text } => {
             clipboard::set(&text);

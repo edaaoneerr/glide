@@ -20,6 +20,15 @@ static mut TASKBAR_CREATED: u32 = 0;
 static mut ICONS: [isize; 3] = [0; 3]; // offline, windows, mac
 const WM_TRAY: u32 = 0x8000 + 10;
 const CF_UNICODETEXT_: u32 = 13;
+const CF_DIB_: u32 = 8;
+const CF_DIBV5_: u32 = 17;
+/// Clipboard sequence number after our own last write (echo suppression).
+static OUR_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn png_format() -> u32 {
+    static F: OnceLock<u32> = OnceLock::new();
+    *F.get_or_init(|| unsafe { RegisterClipboardFormatW(wide("PNG").as_ptr()) })
+}
 
 const ID_DETECT: usize = 100;
 const ID_EDITOR: usize = 101;
@@ -292,6 +301,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             1
         }
         WM_CLIPBOARDUPDATE => {
+            if GetClipboardSequenceNumber() == OUR_SEQ.load(Ordering::Relaxed) {
+                return 0; // our own write (from the Mac)
+            }
+            if let (Some(sh), Some(d)) = (sh, get_clipboard_rich()) {
+                sh.event(Event::LocalClipboardRich(d));
+                return 0;
+            }
             if let (Some(sh), Some(t)) = (sh, get_clipboard()) {
                 if t.len() <= 4 * 1024 * 1024 {
                     sh.event(Event::LocalClipboard(t));
@@ -357,7 +373,110 @@ pub fn set_clipboard(text: &str) {
                     }
                 }
                 CloseClipboard();
+                OUR_SEQ.store(GetClipboardSequenceNumber(), Ordering::Relaxed);
                 info!("clipboard set ({} chars)", text.chars().count());
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        warn!("clipboard busy");
+    }
+}
+
+unsafe fn read_format(fmt: u32) -> Option<Vec<u8>> {
+    let h = GetClipboardData(fmt);
+    if h.is_null() {
+        return None;
+    }
+    let n = GlobalSize(h as _);
+    let p = GlobalLock(h as _) as *const u8;
+    if p.is_null() || n == 0 {
+        return None;
+    }
+    let v = std::slice::from_raw_parts(p, n).to_vec();
+    GlobalUnlock(h as _);
+    Some(v)
+}
+
+unsafe fn put_format(fmt: u32, data: &[u8]) -> bool {
+    let h = GlobalAlloc(GMEM_MOVEABLE, data.len());
+    if h.is_null() {
+        return false;
+    }
+    let p = GlobalLock(h) as *mut u8;
+    std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+    GlobalUnlock(h);
+    if SetClipboardData(fmt, h as _).is_null() {
+        GlobalFree(h);
+        return false;
+    }
+    true
+}
+
+/// Clipboard with an image (PNG and/or DIB), plus text if present.
+/// None when there is no image: the plain text path handles that.
+fn get_clipboard_rich() -> Option<monkvm_core::clip::ClipData> {
+    use monkvm_core::clip::{dib_to_bmp, ClipData};
+    unsafe {
+        let png_f = png_format();
+        let has_png = png_f != 0 && IsClipboardFormatAvailable(png_f) != 0;
+        let has_dib = IsClipboardFormatAvailable(CF_DIBV5_) != 0 || IsClipboardFormatAvailable(CF_DIB_) != 0;
+        if !has_png && !has_dib {
+            return None;
+        }
+        for _ in 0..5 {
+            if OpenClipboard(null_mut()) != 0 {
+                let mut d = ClipData::default();
+                if has_png {
+                    d.png = read_format(png_f);
+                }
+                if d.png.is_none() {
+                    let dib = read_format(CF_DIBV5_).or_else(|| read_format(CF_DIB_));
+                    d.bmp = dib.and_then(|b| dib_to_bmp(&b));
+                }
+                CloseClipboard();
+                if !d.has_image() {
+                    return None;
+                }
+                d.text = get_clipboard();
+                return Some(d);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        None
+    }
+}
+
+/// Put an image (and optional text) from the Mac on the clipboard.
+pub fn set_clipboard_rich(d: &monkvm_core::clip::ClipData) {
+    use monkvm_core::clip::bmp_to_dib;
+    unsafe {
+        let owner = SHARED.get().map(|s| s.tray_hwnd.load(Ordering::Acquire)).unwrap_or(0);
+        for _ in 0..5 {
+            if OpenClipboard(owner as _) != 0 {
+                EmptyClipboard();
+                let mut what = Vec::new();
+                if let Some(png) = &d.png {
+                    if png_format() != 0 && put_format(png_format(), png) {
+                        what.push("png");
+                    }
+                }
+                if let Some((dib, hsize)) = d.bmp.as_deref().and_then(bmp_to_dib) {
+                    let f = if hsize >= 124 { CF_DIBV5_ } else { CF_DIB_ };
+                    if put_format(f, dib) {
+                        what.push("dib");
+                    }
+                }
+                if let Some(t) = &d.text {
+                    let w: Vec<u16> = t.encode_utf16().chain(std::iter::once(0)).collect();
+                    let bytes = std::slice::from_raw_parts(w.as_ptr() as *const u8, w.len() * 2);
+                    if put_format(CF_UNICODETEXT_, bytes) {
+                        what.push("text");
+                    }
+                }
+                CloseClipboard();
+                OUR_SEQ.store(GetClipboardSequenceNumber(), Ordering::Relaxed);
+                info!("clipboard image set ({} bytes: {})", d.size(), what.join("+"));
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));

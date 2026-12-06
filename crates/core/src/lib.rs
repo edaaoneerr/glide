@@ -8,6 +8,7 @@
 //! * `hotkey`  – hotkey string parsing ("Ctrl+Alt+F1", "XButton2")
 //! * `logger`  – tiny rotating file logger (no dependencies, no telemetry)
 
+pub mod clip;
 pub mod config;
 pub mod edid;
 pub mod hotkey;

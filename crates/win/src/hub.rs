@@ -10,7 +10,7 @@ use monkvm_core::proto::{AgentMsg, HostMsg};
 use monkvm_core::{error, info, warn};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
@@ -88,6 +88,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 own_switch_at = Instant::now() - Duration::from_secs(60);
             }
             Some(Event::ReloadConfig) => crate::reload_config(&shared),
+            Some(Event::LocalClipboardRich(d)) => send_clip_rich(&shared, d),
             Some(Event::LocalClipboard(text)) => {
                 if shared.clipboard_echo.lock().unwrap().as_deref() != Some(text.as_str()) {
                     shared.send(HostMsg::Clipboard { text });
@@ -161,6 +162,16 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
                 _ => {}
             }
         }
+        AgentMsg::ClipChunk { id, last, data } => {
+            static ASM: Mutex<Option<monkvm_core::clip::Assembler>> = Mutex::new(None);
+            let done = ASM.lock().unwrap().get_or_insert_with(Default::default).push(id, last, &data);
+            if let Some(d) = done {
+                if let Some(t) = &d.text {
+                    *shared.clipboard_echo.lock().unwrap() = Some(t.clone());
+                }
+                crate::tray::set_clipboard_rich(&d);
+            }
+        }
         AgentMsg::Clipboard { text } => {
             *shared.clipboard_echo.lock().unwrap() = Some(text.clone());
             crate::tray::set_clipboard(&text);
@@ -188,6 +199,36 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
             shared.set_error(Some(format!("Mac izni eksik: {what}")));
         }
     }
+}
+
+/// Send an image clipboard to the Mac in paced chunks on a helper thread,
+/// so mouse/keyboard messages are never queued behind a large picture.
+fn send_clip_rich(shared: &Arc<Shared>, d: monkvm_core::clip::ClipData) {
+    use std::sync::atomic::AtomicU32;
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    if !shared.connected() {
+        return;
+    }
+    let size = d.size();
+    let Some(parts) = monkvm_core::clip::split(&d) else {
+        warn!("clipboard image too large ({size} bytes), not sent");
+        return;
+    };
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let sh = shared.clone();
+    let _ = std::thread::Builder::new().name("clip-send".into()).spawn(move || {
+        let t0 = Instant::now();
+        let n = parts.len();
+        for (last, data) in parts {
+            if !sh.send(HostMsg::ClipChunk { id, last, data }) {
+                return;
+            }
+            if !last {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        info!("clipboard image sent ({size} bytes, {n} chunks, {} ms)", t0.elapsed().as_millis());
+    });
 }
 
 /// Store monitor ids learned from per-input EDID variants in config.toml.

@@ -35,6 +35,8 @@ pub enum HostMsg {
     Hotkeys { list: Vec<(String, u8, u16)> },
     /// Status line for the Mac menu bar.
     Status { text: String },
+    /// One chunk of a rich clipboard transfer (see clip.rs).
+    ClipChunk { id: u32, last: bool, data: Vec<u8> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,6 +55,8 @@ pub enum AgentMsg {
     Cursor { display: String, x: f64, y: f64 },
     /// Accessibility permission missing: input cannot be injected.
     PermissionMissing { what: String },
+    /// One chunk of a rich clipboard transfer (see clip.rs).
+    ClipChunk { id: u32, last: bool, data: Vec<u8> },
 }
 
 pub fn encode<T: Serialize>(m: &T) -> Vec<u8> {
