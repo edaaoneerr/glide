@@ -39,6 +39,8 @@ pub enum HostMsg {
     ClipChunk { id: u32, last: bool, data: Vec<u8> },
     /// Audio routes; the key encrypts UDP audio for this connection.
     Audio { routes: crate::audio::Routes, key: Vec<u8>, port: u16, buffer_ms: u32, mic_device: String },
+    /// Panel state (JSON, see hub::ui_state) while the Mac panel is open.
+    UiState { json: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -63,6 +65,8 @@ pub enum AgentMsg {
     AudioState { ok: bool, text: String },
     /// Toggle a headset route from the Mac menu (true = output, false = mic).
     AudioToggle { output: bool },
+    /// A command from the Mac panel (JSON, see hub::ui_command).
+    UiCommand { json: String },
 }
 
 pub fn encode<T: Serialize>(m: &T) -> Vec<u8> {
@@ -87,4 +91,14 @@ mod tests {
         let e = AgentMsg::Edge { display: "GSM5CEC".into(), x: 0.0, y: 1.0, dir: Dir::Left };
         assert_eq!(decode::<AgentMsg>(&encode(&e)).unwrap(), e);
     }
+}
+
+/// Messages on the pairing channel (see net::pair_*).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum PairMsg {
+    /// Mac -> Windows: who is asking.
+    Request { name: String },
+    /// Windows -> Mac: accepted; the long-term key and the host's TCP port.
+    Accepted { key: String, port: u16, host_name: String },
+    Rejected,
 }

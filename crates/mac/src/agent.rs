@@ -104,26 +104,58 @@ fn set_status(f: impl FnOnce(&mut Status)) {
     crate::ui::refresh_title();
 }
 
+/// Host address and key in use (they change when pairing from the panel).
+static NET: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+fn net_settings() -> (String, String) {
+    let a = get();
+    NET.lock()
+        .unwrap()
+        .get_or_insert_with(|| (a.cfg.network.host.clone(), a.cfg.network.key.clone()))
+        .clone()
+}
+
+/// Save a new host/key (after pairing) and reconnect with it.
+pub fn set_network(host: String, key: String) {
+    let a = get();
+    let mut cfg = Config::load(&a.cfg_path).unwrap_or_else(|_| a.cfg.clone());
+    cfg.network.host = host.clone();
+    cfg.network.key = key.clone();
+    if let Err(e) = cfg.save(&a.cfg_path) {
+        warn!("saving pairing: {e}");
+    }
+    *NET.lock().unwrap() = Some((host, key));
+    // Drop the current connection (if any): the loop reconnects with the new settings.
+    if let Some(w) = a.writer.lock().unwrap().as_mut() {
+        w.shutdown();
+    }
+}
+
 pub fn run() {
     let a = get();
     unsafe {
         pthread_set_qos_class_self_np(0x21, 0); // QOS_CLASS_USER_INTERACTIVE
     }
-    let key = match net::parse_key(&a.cfg.network.key) {
-        Ok(k) => k,
-        Err(_) => {
-            set_status(|s| s.error = Some("Eşleştirme anahtarı yok: ayar dosyasına Windows'taki anahtarı yaz".into()));
-            warn!("no key configured");
-            return;
-        }
-    };
     let hb = a.cfg.network.heartbeat_ms.clamp(100, 5000);
     let mut backoff = Duration::from_millis(250);
-    let host = a.cfg.network.host.clone();
+    let mut warned = false;
     loop {
         if a.quitting.load(Ordering::Relaxed) {
             return;
         }
+        let (host, key) = net_settings();
+        let key = match net::parse_key(&key) {
+            Ok(k) => k,
+            Err(_) => {
+                if !warned {
+                    warn!("no key configured: waiting for pairing");
+                    warned = true;
+                    set_status(|s| s.error = Some("Eşleşme gerekli: menü çubuğundaki panelden Windows'u seç".into()));
+                }
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+        };
         match session(&host, &key, hb) {
             Ok(()) => backoff = Duration::from_millis(250),
             Err(e) => {
@@ -134,6 +166,8 @@ pub fn run() {
                 });
             }
         }
+        crate::audio::set_host_ip(None);
+        crate::panel::remote_state(None);
         // Safety: whatever happened, nothing stays pressed on the Mac.
         {
             let mut inj = a.inj.lock().unwrap();
@@ -239,6 +273,9 @@ fn handle(m: HostMsg) {
                 inj.park = park;
             }
             update_confine();
+        }
+        HostMsg::UiState { json } => {
+            crate::panel::remote_state(serde_json::from_str(&json).ok());
         }
         HostMsg::Audio { routes, key, port, buffer_ms, mic_device } => {
             set_status(|s| s.audio = routes.clone());

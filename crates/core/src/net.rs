@@ -111,6 +111,63 @@ pub fn accept(stream: TcpStream, key: &[u8; 32]) -> io::Result<(Reader, Writer)>
     finish(s, ts)
 }
 
+// ------------------------------------------------------------- pairing --
+//
+// Pairing runs an unauthenticated Noise NN handshake on its own port.  Both
+// sides derive a 6-digit code from the handshake hash; the person compares
+// the codes on the two screens and confirms on Windows, which then sends the
+// long-term key over the encrypted channel.  A man in the middle would end up
+// with different handshake hashes, so the codes would not match.
+
+const PAIR_PATTERN: &str = "Noise_NN_25519_ChaChaPoly_BLAKE2s";
+pub const PAIR_PORT: u16 = 24814;
+pub const DISCOVERY_PORT: u16 = 24813;
+pub const DISCOVER_ASK: &[u8] = b"MONKVM?1";
+pub const DISCOVER_REPLY: &[u8] = b"MONKVM!1";
+
+fn code_from_hash(h: &[u8]) -> String {
+    let v = u32::from_le_bytes([h[0], h[1], h[2], h[3]]) % 1_000_000;
+    format!("{v:06}")
+}
+
+/// Mac side: returns the channel and the code to show.
+pub fn pair_connect(stream: TcpStream) -> io::Result<(Reader, Writer, String)> {
+    tune(&stream)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut hs = Builder::new(PAIR_PATTERN.parse().unwrap()).build_initiator().map_err(err)?;
+    let mut s = stream;
+    let mut buf = vec![0u8; 1024];
+    let n = hs.write_message(&[], &mut buf).map_err(err)?;
+    send_raw(&mut s, 0, &buf[..n])?;
+    let mut msg = Vec::new();
+    recv_raw(&mut s, &mut msg)?;
+    hs.read_message(&msg, &mut buf).map_err(|_| err("pairing handshake failed"))?;
+    let code = code_from_hash(hs.get_handshake_hash());
+    let ts = Arc::new(hs.into_stateless_transport_mode().map_err(err)?);
+    s.set_read_timeout(None)?;
+    let (r, w) = finish(s, ts)?;
+    Ok((r, w, code))
+}
+
+/// Windows side.
+pub fn pair_accept(stream: TcpStream) -> io::Result<(Reader, Writer, String)> {
+    tune(&stream)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut hs = Builder::new(PAIR_PATTERN.parse().unwrap()).build_responder().map_err(err)?;
+    let mut s = stream;
+    let mut buf = vec![0u8; 1024];
+    let mut msg = Vec::new();
+    recv_raw(&mut s, &mut msg)?;
+    hs.read_message(&msg, &mut buf).map_err(|_| err("pairing handshake failed"))?;
+    let n = hs.write_message(&[], &mut buf).map_err(err)?;
+    send_raw(&mut s, 0, &buf[..n])?;
+    let code = code_from_hash(hs.get_handshake_hash());
+    let ts = Arc::new(hs.into_stateless_transport_mode().map_err(err)?);
+    s.set_read_timeout(None)?;
+    let (r, w) = finish(s, ts)?;
+    Ok((r, w, code))
+}
+
 fn finish(s: TcpStream, ts: Arc<StatelessTransportState>) -> io::Result<(Reader, Writer)> {
     let r = Reader { stream: s.try_clone()?, ts: ts.clone(), nonce: 0, buf: Vec::new() };
     let w = Writer { stream: s, ts, nonce: 0, buf: vec![0u8; 65535] };
@@ -226,5 +283,23 @@ mod tests {
         let c = connect(TcpStream::connect(addr).unwrap(), &k2);
         assert!(t.join().unwrap());
         assert!(c.is_err());
+    }
+
+    #[test]
+    fn pairing_codes_match() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let (mut r, _w, code) = pair_accept(s).unwrap();
+            let m = r.recv(Some(Duration::from_secs(2))).unwrap();
+            (code, m)
+        });
+        let (_r, mut w, code) = pair_connect(TcpStream::connect(addr).unwrap()).unwrap();
+        w.send(b"hi").unwrap();
+        let (code2, m) = t.join().unwrap();
+        assert_eq!(code, code2);
+        assert_eq!(code.len(), 6);
+        assert_eq!(m, b"hi");
     }
 }

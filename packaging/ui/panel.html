@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>monkvm</title>
+<style>
+:root {
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --bg: rgba(246, 246, 250, 0.72);
+  --card: rgba(255, 255, 255, 0.62);
+  --card-hi: rgba(255, 255, 255, 0.9);
+  --line: rgba(0, 0, 0, 0.08);
+  --text: #1c1c1f;
+  --sub: rgba(28, 28, 31, 0.56);
+  --faint: rgba(28, 28, 31, 0.32);
+  --accent: #0a84ff;
+  --win: #2f7bf6;
+  --mac: #8e8e98;
+  --green: #30d158;
+  --orange: #ff9f0a;
+  --red: #ff453a;
+  --seg: rgba(118, 118, 128, 0.14);
+  --shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 14px rgba(0,0,0,.06);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: rgba(28, 28, 32, 0.66);
+    --card: rgba(255, 255, 255, 0.07);
+    --card-hi: rgba(255, 255, 255, 0.16);
+    --line: rgba(255, 255, 255, 0.08);
+    --text: #f5f5f7;
+    --sub: rgba(245, 245, 247, 0.6);
+    --faint: rgba(245, 245, 247, 0.32);
+    --win: #4a90ff;
+    --mac: #b8b8c4;
+    --seg: rgba(118, 118, 128, 0.26);
+    --shadow: none;
+  }
+}
+* { box-sizing: border-box; margin: 0; padding: 0; -webkit-user-select: none; user-select: none; }
+html, body { height: 100%; background: transparent; }
+body {
+  font: 13px/1.35 var(--font); color: var(--text);
+  -webkit-font-smoothing: antialiased; overflow: hidden;
+}
+.panel {
+  height: 100%; display: flex; flex-direction: column;
+  background: var(--bg); border-radius: 14px; overflow: hidden;
+  border: 0.5px solid var(--line);
+}
+html.embedded .panel { border-radius: 0; border: 0; }
+html.opaque .panel { background: #f4f4f7; }
+@media (prefers-color-scheme: dark) { html.opaque .panel { background: #202024; } }
+.found { display: flex; align-items: center; gap: 10px; }
+.found + .found { border-top: 0.5px solid var(--line); padding-top: 9px; margin-top: 9px; }
+.btn.small { flex: none; padding: 6px 12px; font-size: 12px; }
+.err { font-size: 11.5px; color: var(--orange); padding: 0 4px; margin-top: 8px; }
+.scroll { flex: 1; overflow-y: auto; padding: 0 12px 12px; }
+.scroll::-webkit-scrollbar { width: 6px; }
+.scroll::-webkit-scrollbar-thumb { background: var(--faint); border-radius: 3px; }
+
+/* header */
+.head { display: flex; align-items: center; gap: 11px; padding: 16px 16px 12px; }
+.logo {
+  width: 40px; height: 40px; border-radius: 10px; flex: none;
+  background: linear-gradient(145deg, #1d1d22, #3a3a44);
+  display: grid; place-items: center; box-shadow: 0 2px 6px rgba(0,0,0,.25);
+}
+.logo svg { width: 24px; height: 24px; }
+.title { flex: 1; min-width: 0; }
+.title b { font-size: 16px; font-weight: 650; letter-spacing: -.01em; display: block; }
+.title span { color: var(--sub); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.pill {
+  font-size: 10.5px; font-weight: 700; letter-spacing: .06em; padding: 4px 9px; border-radius: 999px;
+  color: var(--green); background: rgba(48, 209, 88, .14); display: flex; align-items: center; gap: 6px;
+}
+.pill i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 0 currentColor; animation: glow 2.4s ease-out infinite; }
+.pill.off { color: var(--orange); background: rgba(255, 159, 10, .14); }
+.pill.off i { animation: none; }
+@keyframes glow { 0% { box-shadow: 0 0 0 0 rgba(48,209,88,.55); } 70% { box-shadow: 0 0 0 7px rgba(48,209,88,0); } 100% { box-shadow: 0 0 0 0 rgba(48,209,88,0); } }
+
+.card { background: var(--card); border-radius: 12px; padding: 12px; margin-top: 10px; box-shadow: var(--shadow); }
+.label { font-size: 11px; font-weight: 650; letter-spacing: .05em; color: var(--sub); text-transform: uppercase; margin: 16px 4px 0; }
+.row { display: flex; align-items: center; gap: 10px; min-height: 30px; }
+.row + .row { border-top: 0.5px solid var(--line); padding-top: 9px; margin-top: 9px; }
+.row .grow { flex: 1; min-width: 0; }
+.row .grow small { display: block; color: var(--sub); font-size: 11.5px; }
+.ico { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; flex: none; color: #fff; }
+.ico svg { width: 15px; height: 15px; }
+
+/* segmented control */
+.seg { display: inline-flex; background: var(--seg); border-radius: 8px; padding: 2px; position: relative; }
+.seg button {
+  font: 600 12px var(--font); color: var(--text); background: none; border: 0; padding: 5px 11px;
+  border-radius: 6px; cursor: pointer; position: relative; z-index: 1; transition: color .2s;
+}
+.seg button.on { background: var(--card-hi); box-shadow: 0 1px 3px rgba(0,0,0,.14); }
+.seg button:disabled { opacity: .4; cursor: default; }
+
+/* monitor layout */
+.layout { position: relative; height: 118px; margin: 4px 0 2px; }
+.mon {
+  position: absolute; border-radius: 7px; cursor: pointer; transition: transform .15s, background .25s;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  border: 1.5px solid transparent; color: #fff; text-align: center;
+}
+.mon:hover { transform: translateY(-1px); }
+.mon:active { transform: scale(.98); }
+.mon.win { background: linear-gradient(160deg, #4b93ff, #1f5fd6); }
+.mon.mac { background: linear-gradient(160deg, #c9c9d2, #8a8a96); color: #18181b; }
+.mon.unknown { background: var(--seg); color: var(--sub); }
+.mon.cursor { border-color: var(--green); box-shadow: 0 0 0 3px rgba(48,209,88,.25); }
+.mon b { font-size: 12.5px; font-weight: 650; }
+.mon small { font-size: 10.5px; opacity: .85; }
+.mon .os { width: 16px; height: 16px; opacity: .95; }
+.mon::after { content: ""; position: absolute; bottom: -7px; width: 22%; height: 3px; border-radius: 2px; background: var(--faint); }
+.legend { display: flex; gap: 12px; font-size: 11px; color: var(--sub); margin-top: 12px; }
+.legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.legend .lw::before { background: var(--win); }
+.legend .lm::before { background: var(--mac); }
+.legend .lc::before { background: none; border: 1.5px solid var(--green); width: 6px; height: 6px; }
+
+/* hotkeys */
+.keys { display: inline-flex; gap: 3px; flex: none; cursor: pointer; }
+.keys kbd {
+  font: 600 11px var(--font); padding: 3px 6px; border-radius: 5px; background: var(--card-hi);
+  border: 0.5px solid var(--line); box-shadow: 0 1px 0 var(--line); min-width: 20px; text-align: center;
+}
+.keys.rec kbd { background: rgba(10,132,255,.16); color: var(--accent); }
+.run { background: none; border: 0; color: var(--accent); font: 600 12px var(--font); cursor: pointer; padding: 4px; }
+.run:disabled { color: var(--faint); }
+.hk-desc { font-size: 12.5px; }
+
+/* toggle */
+.tg { width: 38px; height: 22px; border-radius: 11px; background: var(--seg); position: relative; cursor: pointer; transition: background .2s; flex: none; border: 0; }
+.tg::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: transform .2s; }
+.tg.on { background: var(--green); }
+.tg.on::after { transform: translateX(16px); }
+
+.note { font-size: 11.5px; color: var(--orange); margin-top: 8px; }
+.devs { font-size: 11.5px; color: var(--sub); }
+.devs td { padding: 3px 6px 3px 0; vertical-align: top; }
+.devs td:first-child { color: var(--text); font-weight: 600; }
+.devs code { font: 11px ui-monospace, "SF Mono", Consolas, monospace; }
+
+/* pairing sheet */
+.sheet { position: absolute; inset: 0; background: rgba(0,0,0,.28); display: none; align-items: flex-end; border-radius: 14px; }
+.sheet.show { display: flex; }
+.sheet .box { background: var(--card-hi); -webkit-backdrop-filter: blur(30px); backdrop-filter: blur(30px); width: 100%; padding: 20px 18px 18px; border-radius: 16px 16px 14px 14px; text-align: center; }
+.code { font: 700 30px ui-monospace, "SF Mono", Consolas, monospace; letter-spacing: .14em; margin: 10px 0 6px; }
+.btns { display: flex; gap: 8px; margin-top: 14px; }
+.btn { flex: 1; font: 600 13px var(--font); padding: 9px; border-radius: 9px; border: 0; cursor: pointer; background: var(--seg); color: var(--text); }
+.btn.primary { background: var(--accent); color: #fff; }
+
+/* footer */
+.foot { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; border-top: 0.5px solid var(--line); color: var(--sub); font-size: 12px; }
+.foot button { background: none; border: 0; color: var(--sub); font: 500 12.5px var(--font); display: flex; align-items: center; gap: 6px; cursor: pointer; padding: 3px; border-radius: 6px; }
+.foot button:hover { color: var(--text); }
+.foot svg { width: 15px; height: 15px; }
+.menu { position: absolute; bottom: 44px; left: 12px; background: var(--card-hi); -webkit-backdrop-filter: blur(30px); backdrop-filter: blur(30px); border-radius: 10px; padding: 5px; box-shadow: 0 8px 30px rgba(0,0,0,.25); display: none; min-width: 210px; border: 0.5px solid var(--line); }
+.menu.show { display: block; }
+.menu button { display: flex; width: 100%; justify-content: space-between; padding: 7px 10px; color: var(--text); border-radius: 6px; font: 500 12.5px var(--font); background: none; border: 0; cursor: pointer; }
+.menu button:hover { background: var(--accent); color: #fff; }
+</style>
+</head>
+<body>
+<div class="panel">
+  <div class="head">
+    <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="8.5" height="6.5" rx="1.3"/><rect x="13" y="4" width="8.5" height="6.5" rx="1.3"/><path d="M6.7 10.5v3.2h10.6v-3.2M12 13.7V17"/><rect x="7" y="17" width="10" height="3.3" rx="1.2"/></svg></div>
+    <div class="title"><b>monkvm</b><span id="sub">…</span></div>
+    <div class="pill off" id="pill"><i></i><span id="pilltext">BAĞLANIYOR</span></div>
+  </div>
+
+  <div class="scroll">
+    <div id="pairsec" hidden>
+      <div class="label">Windows'a bağlan</div>
+      <div class="card">
+        <div id="foundlist"></div>
+        <div class="row" style="justify-content:space-between">
+          <small style="color:var(--sub)" id="findhint">Aynı ağdaki Windows bilgisayarlar</small>
+          <button class="btn small" id="search">Ara</button>
+        </div>
+      </div>
+    </div>
+    <div class="err" id="err" hidden></div>
+    <div id="main">
+    <div class="card" id="layoutcard">
+      <div class="layout" id="layout"></div>
+      <div class="legend"><span class="lw">Windows</span><span class="lm">Mac</span><span class="lc">İmleç burada</span></div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <div class="ico" style="background:#5e5ce6"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg></div>
+        <div class="grow">Klavye ve fare</div>
+        <div class="seg" id="control"><button data-v="win">Windows</button><button data-v="mac">Mac</button></div>
+      </div>
+    </div>
+
+    <div class="label">Ses</div>
+    <div class="card">
+      <div class="row">
+        <div class="ico" style="background:#ff375f"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg></div>
+        <div class="grow">Kulaklık sesi<small id="outsub"></small></div>
+        <div class="seg" id="aout"><button data-v="win">Windows</button><button data-v="mac">Mac</button></div>
+      </div>
+      <div class="row">
+        <div class="ico" style="background:#ff9f0a"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div>
+        <div class="grow">Mikrofon<small id="micsub"></small></div>
+        <div class="seg" id="amic"><button data-v="win">Windows</button><button data-v="mac">Mac</button></div>
+      </div>
+      <div class="note" id="anote" hidden></div>
+    </div>
+
+    <div class="label">Kısayollar</div>
+    <div class="card" id="hotkeys"></div>
+
+    <div class="label">Cihazlar</div>
+    <div class="card"><table class="devs" id="devs"></table></div>
+    </div>
+  </div>
+
+  <div class="foot">
+    <button id="more"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg>Ayarlar</button>
+    <span id="ver"></span>
+    <button id="quit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"/></svg>Çıkış</button>
+  </div>
+
+  <div class="menu" id="menu">
+    <button data-cmd="autostart">Açılışta başlat <span id="autost"></span></button>
+    <button data-cmd="detect">Monitör girişlerini algıla</button>
+    <button data-cmd="open_config">Ayar dosyasını aç</button>
+    <button data-cmd="open_logs">Kayıtları aç</button>
+    <button data-cmd="diag">Teşhis raporu</button>
+  </div>
+
+  <div class="sheet" id="sheet"><div class="box">
+    <b id="pairtitle">Eşleşme isteği</b>
+    <div class="code" id="paircode">000 000</div>
+    <div style="color:var(--sub);font-size:12px" id="pairhint">Diğer bilgisayardaki kodla aynıysa onayla.</div>
+    <div class="btns"><button class="btn" id="pairno">Reddet</button><button class="btn primary" id="pairyes">Onayla</button></div>
+  </div></div>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const send = (o) => {
+  const s = JSON.stringify(o);
+  if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(s);
+  else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.monkvm) window.webkit.messageHandlers.monkvm.postMessage(s);
+  else console.log("send", s);
+};
+const OS = {
+  win: '<svg class="os" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.5v7H3zM11.5 4.4 21 3v8.5h-9.5zM3 12.5h7.5v7L3 18.5zM11.5 12.5H21V21l-9.5-1.4z"/></svg>',
+  mac: '<svg class="os" viewBox="0 0 24 24" fill="currentColor"><path d="M16.4 12.6c0-2.4 2-3.5 2-3.6-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.2-2.8.8-3.5.8s-1.8-.8-3-.8C7 7.3 5.6 8.2 4.8 9.6c-1.6 2.8-.4 7 1.2 9.2.8 1.1 1.7 2.3 2.8 2.3 1.1-.1 1.6-.7 2.9-.7 1.4 0 1.7.7 2.9.7 1.2 0 2-1.1 2.7-2.2.9-1.3 1.2-2.5 1.2-2.6 0 0-2.3-.9-2.3-3.7zM14.2 5.6c.6-.7 1-1.8.9-2.8-.9 0-2 .6-2.6 1.4-.6.6-1.1 1.7-.9 2.7 1 .1 2-.5 2.6-1.3z"/></svg>'
+};
+const NAMES = { win: "Windows", mac: "Mac" };
+let S = null;
+let recording = -1;
+
+function seg(el, value, enabled, onpick) {
+  for (const b of el.querySelectorAll("button")) {
+    b.classList.toggle("on", b.dataset.v === value);
+    b.disabled = !enabled;
+    b.onclick = () => { if (b.dataset.v !== value) onpick(b.dataset.v); };
+  }
+}
+
+function keysHtml(k) {
+  return k.split("+").map((p) => `<kbd>${p.replace("Ctrl", "⌃ Ctrl").replace("Alt", "⌥ Alt").replace("Shift", "⇧").replace("Win", "⊞/⌘")}</kbd>`).join("");
+}
+
+function render() {
+  if (!S) return;
+  $("sub").textContent = S.connected
+    ? (S.peer || "Mac") + (S.rtt_ms != null ? ` · ${S.rtt_ms.toFixed(1)} ms` : "")
+    : (S.here === "mac" ? "Windows aranıyor…" : "Mac bekleniyor…");
+  $("pill").classList.toggle("off", !S.connected);
+  $("pilltext").textContent = S.connected ? "BAĞLI" : "BAĞLI DEĞİL";
+  $("ver").textContent = "v" + (S.version || "");
+  $("autost").textContent = S.autostart ? "✓" : "";
+
+  // Mac: pairing / finding Windows when not connected
+  const needPair = S.here === "mac" && !S.connected;
+  $("pairsec").hidden = !needPair;
+  $("main").hidden = needPair;
+  if (needPair) {
+    const F = S.found || {};
+    const list = F.list || [];
+    $("foundlist").innerHTML = list.map((f, i) => `<div class="found row"><div class="ico" style="background:#2f7bf6">${OS.win}</div><div class="grow">${f.name}<small>${f.ip}</small></div><button class="btn small primary" data-i="${i}">Eşleş</button></div>`).join("");
+    $("foundlist").querySelectorAll("button").forEach((b) => b.onclick = () => { const f = list[+b.dataset.i]; send({ cmd: "pair_start", ip: f.ip, port: f.port }); });
+    $("search").textContent = F.searching ? "Aranıyor…" : "Ara";
+    $("search").disabled = !!F.searching;
+    $("findhint").textContent = list.length ? "Bağlanmak istediğin bilgisayarı seç" : (F.searching ? "Ağ taranıyor…" : "Aynı ağdaki Windows bilgisayarlar");
+    if (!F.searching && !list.length && !window.__searched) { window.__searched = true; send({ cmd: "discover" }); }
+  }
+  const err = S.mac_error && !S.connected ? S.mac_error : (S.error || "");
+  $("err").hidden = !err;
+  $("err").textContent = err;
+  $("layoutcard").hidden = !(S.monitors || []).length;
+
+  // monitor layout, scaled to fit
+  const L = $("layout");
+  const mons = S.monitors || [];
+  if (mons.length) {
+    const minx = Math.min(...mons.map((m) => m.x)), miny = Math.min(...mons.map((m) => m.y));
+    const maxx = Math.max(...mons.map((m) => m.x + m.w)), maxy = Math.max(...mons.map((m) => m.y + m.h));
+    const W = L.clientWidth || 300, H = 104, gap = 10;
+    const sc = Math.min((W - gap * (mons.length - 1)) / (maxx - minx), H / (maxy - miny));
+    L.style.height = (maxy - miny) * sc + 14 + "px";
+    const ox = (W - ((maxx - minx) * sc + gap * (mons.length - 1))) / 2;
+    L.innerHTML = "";
+    mons.slice().sort((a, b) => a.x - b.x).forEach((m, k) => {
+      const d = document.createElement("div");
+      const src = m.source || "unknown";
+      d.className = "mon " + src + (m.cursor ? " cursor" : "");
+      d.style.left = ox + (m.x - minx) * sc + k * gap + "px";
+      d.style.top = (m.y - miny) * sc + "px";
+      d.style.width = m.w * sc + "px";
+      d.style.height = m.h * sc + "px";
+      d.innerHTML = `${OS[src] || ""}<b>${m.name}</b><small>${NAMES[src] || "?"}${m.primary ? " · ana" : ""}</small>`;
+      d.title = "Tıkla: girişi değiştir";
+      d.onclick = () => send({ cmd: "source", mon: m.index, to: "toggle" });
+      L.appendChild(d);
+    });
+  }
+
+  seg($("control"), S.control, S.connected, (v) => send({ cmd: "control", to: v }));
+  const A = S.audio || {};
+  seg($("aout"), A.output, S.connected, (v) => send({ cmd: "audio", output: v }));
+  seg($("amic"), A.mic, S.connected, (v) => send({ cmd: "audio", mic: v }));
+  $("outsub").textContent = A.output === "mac" ? "Mac'in sesi kulaklıkta" : "Sadece Windows";
+  $("micsub").textContent = A.mic === "mac" ? "Mac'te sanal mikrofon olarak" : "Windows'ta";
+  $("anote").hidden = !A.note;
+  $("anote").textContent = A.note || "";
+
+  // hotkeys
+  const HK = $("hotkeys");
+  HK.innerHTML = "";
+  (S.hotkeys || []).forEach((h) => {
+    const r = document.createElement("div");
+    r.className = "row";
+    const rec = recording === h.index;
+    r.innerHTML = `<span class="keys${rec ? " rec" : ""}" title="Tıkla ve yeni kısayolu bas">${rec ? "<kbd>Tuşlara bas…</kbd>" : keysHtml(h.keys)}</span><div class="grow hk-desc">${h.desc}</div><button class="run" ${S.connected || h.local ? "" : "disabled"}>Çalıştır</button>`;
+    r.querySelector(".keys").onclick = () => { recording = rec ? -1 : h.index; render(); };
+    r.querySelector(".run").onclick = () => send({ cmd: "run", index: h.index });
+    HK.appendChild(r);
+  });
+
+  // devices
+  const rows = [];
+  rows.push(`<tr><td>Windows</td><td>${S.win_name || "Bu PC"}</td></tr>`);
+  rows.push(`<tr><td>Mac</td><td>${S.connected ? S.peer : "bağlı değil"}</td></tr>`);
+  mons.forEach((m) => rows.push(`<tr><td>${m.name}</td><td>Windows: <code>${m.win_id || "—"}</code> ${m.win_seen ? "●" : "○"} · Mac: <code>${m.mac_id || "—"}</code> ${m.mac_seen ? "●" : "○"}</td></tr>`));
+  $("devs").innerHTML = rows.join("");
+
+  // pairing
+  const P = S.pairing;
+  $("sheet").classList.toggle("show", !!(P && P.code));
+  if (P && P.code) {
+    $("paircode").textContent = P.code.slice(0, 3) + " " + P.code.slice(3);
+    $("pairtitle").textContent = P.title || "Eşleşme isteği";
+    $("pairhint").textContent = P.hint || "Diğer bilgisayardaki kodla aynıysa onayla.";
+    $("pairyes").hidden = !P.can_accept;
+    $("pairno").textContent = P.can_accept ? "Reddet" : "Kapat";
+    $("paircode").hidden = !P.code;
+  }
+}
+
+// hotkey recording
+const CODE = (c) => {
+  if (/^Key[A-Z]$/.test(c)) return c.slice(3);
+  if (/^Digit\d$/.test(c)) return c.slice(5);
+  if (/^F\d+$/.test(c)) return c;
+  if (/^Numpad\d$/.test(c)) return "Num" + c.slice(6);
+  return { Escape: "Esc", Enter: "Enter", Space: "Space", Tab: "Tab", Backspace: "Backspace", Delete: "Delete", Insert: "Insert",
+    Home: "Home", End: "End", PageUp: "PageUp", PageDown: "PageDown", Pause: "Pause", ScrollLock: "ScrollLock",
+    PrintScreen: "PrintScreen", ArrowLeft: "Left", ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down" }[c];
+};
+function finish(trigger, e) {
+  const mods = [];
+  if (e.ctrlKey) mods.push("Ctrl");
+  if (e.altKey) mods.push("Alt");
+  if (e.shiftKey) mods.push("Shift");
+  if (e.metaKey) mods.push("Win");
+  const keys = [...mods, trigger].join("+");
+  send({ cmd: "hotkey_set", index: recording, keys });
+  recording = -1;
+  render();
+}
+window.addEventListener("keydown", (e) => {
+  if (recording < 0) { if (e.key === "Escape") send({ cmd: "close" }); return; }
+  e.preventDefault();
+  if (e.code === "Escape" && !e.ctrlKey && !e.altKey) { recording = -1; render(); return; }
+  const k = CODE(e.code);
+  if (k) finish(k, e);
+});
+window.addEventListener("mousedown", (e) => {
+  if (recording < 0) return;
+  const b = { 1: "MButton", 3: "XButton1", 4: "XButton2" }[e.button];
+  if (b && !(b === "MButton" && !(e.ctrlKey || e.altKey || e.shiftKey))) { e.preventDefault(); finish(b, e); }
+});
+
+$("quit").onclick = () => send({ cmd: "quit" });
+$("more").onclick = (e) => { e.stopPropagation(); $("menu").classList.toggle("show"); };
+document.addEventListener("click", () => $("menu").classList.remove("show"));
+for (const b of $("menu").querySelectorAll("button")) b.onclick = () => send({ cmd: b.dataset.cmd });
+$("pairyes").onclick = () => send({ cmd: "pair", accept: true });
+$("pairno").onclick = () => send({ cmd: "pair", accept: false });
+$("search").onclick = () => send({ cmd: "discover" });
+
+window.monkvm = { update(s) { S = s; render(); } };
+window.addEventListener("resize", render);
+send({ cmd: "ready" });
+</script>
+</body>
+</html>

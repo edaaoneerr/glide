@@ -246,6 +246,29 @@ macro_rules! msg {
     }};
 }
 
+#[cfg(target_arch = "x86_64")]
+#[link(name = "objc")]
+extern "C" {
+    fn objc_msgSend_stret();
+}
+
+/// Call a getter that returns an NSRect/CGRect (x86_64 needs the _stret
+/// variant for structs this large; arm64 does not).
+pub unsafe fn msg_rect(obj: Id, selector: &str) -> CGRect {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f: unsafe extern "C" fn(*mut CGRect, Id, Sel) = std::mem::transmute(objc_msgSend_stret as *const ());
+        let mut r = CGRect::default();
+        f(&mut r, obj, sel(selector));
+        r
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let f: unsafe extern "C" fn(Id, Sel) -> CGRect = std::mem::transmute(objc_msgSend as *const ());
+        f(obj, sel(selector))
+    }
+}
+
 pub unsafe fn nsstring(s: &str) -> Id {
     let ns = msg!(Id; class("NSString"), "alloc");
     let ns = msg!(Id; ns, "initWithBytes:length:encoding:", s.as_ptr() => *const u8, s.len() => usize, 4usize => usize);

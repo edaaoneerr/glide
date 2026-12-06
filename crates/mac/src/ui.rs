@@ -12,8 +12,16 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NSRange {
+    location: usize,
+    length: usize,
+}
+
 static STATUS_ITEM: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static DELEGATE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+static MENU: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static HOTKEYS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 static TAP: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static DISPLAY_GEN: AtomicU64 = AtomicU64::new(0);
@@ -56,17 +64,30 @@ pub fn refresh_title() {
             return;
         }
         let st = agent::get().status.lock().unwrap().clone();
-        let t = if !st.connected {
-            "KVM ○"
+        // "KVM" + a status dot: grey = not connected, green = connected,
+        // green ring = this Mac has the keyboard and mouse.
+        let (dot, green) = if !st.connected {
+            ("○", false)
         } else if st.control_here {
-            "KVM ●"
+            ("◉", true)
         } else {
-            "KVM ◐"
+            ("●", true)
         };
         let button = msg!(Id; item, "button");
         if !button.is_null() {
-            msg!((); button, "setTitle:", nsstring(t) => Id);
+            let text = format!("KVM {dot}");
+            let a = msg!(Id; msg!(Id; class("NSMutableAttributedString"), "alloc"), "initWithString:", nsstring(&text) => Id);
+            let color = if green {
+                msg!(Id; class("NSColor"), "systemGreenColor")
+            } else {
+                msg!(Id; class("NSColor"), "secondaryLabelColor")
+            };
+            let range = NSRange { location: 4, length: dot.encode_utf16().count() };
+            msg!((); a, "addAttribute:value:range:", nsstring("NSColor") => Id, color => Id, range => NSRange);
+            msg!((); button, "setAttributedTitle:", a => Id);
+            msg!((); a, "release");
         }
+        crate::panel::render();
     }));
 }
 
@@ -141,18 +162,42 @@ unsafe extern "C" fn item_clicked(_this: Id, _cmd: Sel, item: Id) {
                 warn!("login item: {e}");
             }
         }
-        TAG_QUIT => {
-            a.quitting.store(true, Ordering::Relaxed);
-            a.inj.lock().unwrap().release_all();
-            let app = msg!(Id; class("NSApplication"), "sharedApplication");
-            msg!((); app, "terminate:", null_mut::<c_void>() => Id);
-        }
+        TAG_QUIT => quit(),
         t if t >= TAG_HOTKEY0 => agent::send(AgentMsg::Hotkey { index: (t - TAG_HOTKEY0) as u32 }),
         _ => {}
     }
 }
 
-fn open(target: &str) {
+pub fn quit() {
+    let a = agent::get();
+    a.quitting.store(true, Ordering::Relaxed);
+    a.inj.lock().unwrap().release_all();
+    crate::audio::stop();
+    unsafe {
+        let app = msg!(Id; class("NSApplication"), "sharedApplication");
+        msg!((); app, "terminate:", null_mut::<c_void>() => Id);
+    }
+}
+
+/// Left click: panel.  Right click or Ctrl+click: the classic menu.
+extern "C" fn status_clicked(_this: Id, _cmd: Sel, _sender: Id) {
+    unsafe {
+        let item = STATUS_ITEM.load(Ordering::Acquire);
+        let app = msg!(Id; class("NSApplication"), "sharedApplication");
+        let ev = msg!(Id; app, "currentEvent");
+        let right = !ev.is_null()
+            && (msg!(usize; ev, "type") == 4 || (msg!(usize; ev, "modifierFlags") & (1 << 18)) != 0);
+        if right {
+            crate::panel::hide();
+            let menu = MENU.load(Ordering::Acquire);
+            msg!((); item, "popUpStatusItemMenu:", menu => Id);
+        } else {
+            crate::panel::toggle(item);
+        }
+    }
+}
+
+pub fn open(target: &str) {
     let _ = std::process::Command::new("open").arg(target).spawn();
 }
 
@@ -273,6 +318,7 @@ pub fn run_app() {
         let cls = objc_allocateClassPair(class("NSObject"), c"MonkvmDelegate".as_ptr(), 0);
         class_addMethod(cls, sel("menuNeedsUpdate:"), menu_needs_update as *const c_void, c"v@:@".as_ptr());
         class_addMethod(cls, sel("itemClicked:"), item_clicked as *const c_void, c"v@:@".as_ptr());
+        class_addMethod(cls, sel("statusClicked:"), status_clicked as *const c_void, c"v@:@".as_ptr());
         objc_registerClassPair(cls);
         let del = msg!(Id; msg!(Id; cls, "alloc"), "init");
         DELEGATE.store(del, Ordering::Release);
@@ -283,7 +329,11 @@ pub fn run_app() {
         let menu = msg!(Id; msg!(Id; class("NSMenu"), "alloc"), "init");
         msg!((); menu, "setAutoenablesItems:", false => bool);
         msg!((); menu, "setDelegate:", del => Id);
-        msg!((); item, "setMenu:", menu => Id);
+        MENU.store(menu, Ordering::Release);
+        let button = msg!(Id; item, "button");
+        msg!((); button, "setTarget:", del => Id);
+        msg!((); button, "setAction:", sel("statusClicked:") => Sel);
+        msg!(isize; button, "sendActionOn:", 20usize => usize); // left/right mouse up
         STATUS_ITEM.store(item, Ordering::Release);
         refresh_title();
 

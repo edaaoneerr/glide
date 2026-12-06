@@ -25,6 +25,8 @@ mod input;
 #[cfg(windows)]
 mod net_host;
 #[cfg(windows)]
+mod panel;
+#[cfg(windows)]
 mod shared;
 #[cfg(windows)]
 mod tray;
@@ -245,6 +247,7 @@ mod app {
             mac_cursor: Mutex::new(None),
             last_error: Mutex::new(errs.first().cloned()),
             clipboard_echo: Mutex::new(None),
+            audio_note: Mutex::new(None),
             stats: Stats::default(),
             started: Instant::now(),
             quitting: AtomicBool::new(false),
@@ -259,6 +262,8 @@ mod app {
         std::thread::Builder::new().name("hub".into()).spawn(move || crate::hub::run(s, rx)).unwrap();
         let s = shared.clone();
         std::thread::Builder::new().name("net".into()).spawn(move || crate::net_host::run(s)).unwrap();
+        let s = shared.clone();
+        std::thread::Builder::new().name("pairing".into()).spawn(move || crate::net_host::run_pairing(s)).unwrap();
 
         crate::tray::run(shared.clone()); // returns on quit
         quit(&shared);

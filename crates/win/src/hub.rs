@@ -64,6 +64,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 *shared.peer.lock().unwrap() = None;
                 shared.world.lock().unwrap().mac_connected = false;
                 crate::audio::stop();
+                MAC_PANEL.store(false, Ordering::Relaxed);
                 // Safety: keyboard and mouse always come back to Windows.
                 if shared.control() == Computer::Mac {
                     shared.input(InputCmd::GoLocal { point: None });
@@ -117,6 +118,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
         // Heartbeat
         if shared.connected() {
             if ping_sent.map_or(true, |(_, t)| t.elapsed() >= hb) {
+                push_mac_state(&shared); // only while the Mac panel is open
                 ping_seq = ping_seq.wrapping_add(1);
                 shared.send(HostMsg::Ping { seq: ping_seq });
                 ping_sent = Some((ping_seq, Instant::now()));
@@ -168,10 +170,24 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
         AgentMsg::AudioState { ok, text } => {
             if ok {
                 info!("Mac audio: {text}");
+                *shared.audio_note.lock().unwrap() = None;
             } else {
                 warn!("Mac audio: {text}");
-                shared.set_error(Some(format!("Ses: {text}")));
+                *shared.audio_note.lock().unwrap() = Some(text);
             }
+            shared.tray_refresh();
+        }
+        AgentMsg::UiCommand { json } => {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) else { return };
+            match v["cmd"].as_str() {
+                Some("ready") => MAC_PANEL.store(true, Ordering::Relaxed),
+                Some("closed") => {
+                    MAC_PANEL.store(false, Ordering::Relaxed);
+                    return;
+                }
+                _ => ui_command(shared, &v, true),
+            }
+            push_mac_state(shared);
         }
         AgentMsg::AudioToggle { output } => {
             use monkvm_core::layout::SourceOp;
@@ -471,4 +487,161 @@ pub fn detect_sources(shared: &Arc<Shared>, verbose: bool) {
         shared.input(InputCmd::Refresh);
         shared.tray_refresh();
     }
+}
+
+// ------------------------------------------------------------- panel UI --
+
+fn cname(c: Computer) -> &'static str {
+    if c == Computer::Mac {
+        "mac"
+    } else {
+        "win"
+    }
+}
+
+/// Everything the panel shows (Windows tray panel and, relayed, the Mac
+/// menu-bar panel).  Built on demand only while a panel is open.
+pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
+    use serde_json::json;
+    let cfg = shared.cfg.read().unwrap().clone();
+    let w = shared.world.lock().unwrap();
+    let cur = cursor_monitor(shared, &w).map(|c| c.0);
+    let mons: Vec<_> = w
+        .monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let ids: Vec<&str> = m.id.split('|').collect();
+            let win = w.display_of(Computer::Win, i).map(|d| d.key.clone());
+            let mac = w.display_of(Computer::Mac, i).map(|d| d.key.clone());
+            json!({
+                "index": i, "name": m.name, "source": w.sources[i].map(cname),
+                "x": m.phys.x, "y": m.phys.y, "w": m.phys.w, "h": m.phys.h,
+                "cursor": cur == Some(i),
+                "primary": monkvm_core::edid::key_matches(&cfg.mac.primary, mac.as_deref().unwrap_or("")) && w.sources[i] == Some(Computer::Mac),
+                "win_id": win.clone().unwrap_or_else(|| ids.first().unwrap_or(&"").to_string()),
+                "mac_id": mac.clone().unwrap_or_else(|| ids.get(1).unwrap_or(&"").to_string()),
+                "win_seen": win.is_some(), "mac_seen": mac.is_some(),
+            })
+        })
+        .collect();
+    drop(w);
+    let hotkeys: Vec<_> = shared
+        .bindings
+        .read()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(i, b)| json!({ "index": i, "keys": b.action.label, "desc": crate::tray::describe(shared, &b.action) }))
+        .collect();
+    let peer = shared.peer.lock().unwrap().clone();
+    let rtt = shared.stats.last_rtt_us.load(Ordering::Relaxed) as f64 / 1000.0;
+    let pairing = crate::net_host::pairing_state();
+    json!({
+        "connected": shared.connected(),
+        "peer": peer.map(|p| p.split(" (").next().unwrap_or("").to_string()),
+        "rtt_ms": if rtt > 0.0 { Some(rtt) } else { None },
+        "here": "win",
+        "control": cname(shared.control()),
+        "monitors": mons,
+        "audio": { "output": cfg.audio.output, "mic": cfg.audio.mic, "note": shared.audio_note.lock().unwrap().clone() },
+        "hotkeys": hotkeys,
+        "autostart": crate::autostart::enabled(),
+        "version": monkvm_core::VERSION,
+        "win_name": std::env::var("COMPUTERNAME").unwrap_or_default(),
+        "pairing": pairing,
+        "error": shared.last_error.lock().unwrap().clone(),
+    })
+}
+
+static MAC_PANEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Send the panel state to the Mac while its panel is open.
+pub fn push_mac_state(shared: &Arc<Shared>) {
+    if MAC_PANEL.load(Ordering::Relaxed) && shared.connected() {
+        let mut v = ui_state(shared);
+        v["pairing"] = serde_json::Value::Null;
+        shared.send(HostMsg::UiState { json: v.to_string() });
+    }
+}
+
+/// A command from a panel.  `from_mac` = the Mac's panel (local actions such
+/// as quit/open files are handled on the Mac itself).
+pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
+    use monkvm_core::layout::{ControlSpec, SourceOp};
+    let cmd = v["cmd"].as_str().unwrap_or("");
+    let to_op = |s: &str| match s {
+        "toggle" => SourceOp::Toggle,
+        "mac" => SourceOp::Set(Computer::Mac),
+        "win" => SourceOp::Set(Computer::Win),
+        _ => SourceOp::Keep,
+    };
+    let action = |sources, control| Action {
+        label: "panel".into(),
+        sources,
+        control,
+        audio_output: SourceOp::Keep,
+        audio_mic: SourceOp::Keep,
+    };
+    match cmd {
+        "source" => {
+            let Some(i) = v["mon"].as_u64() else { return };
+            let a = action(vec![(i as usize, to_op(v["to"].as_str().unwrap_or("toggle")))], ControlSpec::Keep);
+            shared.event(Event::Action(a));
+        }
+        "control" => {
+            let c = if v["to"] == "mac" { ControlSpec::Mac } else { ControlSpec::Win };
+            shared.event(Event::Action(action(vec![], c)));
+        }
+        "audio" => {
+            let o = v["output"].as_str().map(to_op).unwrap_or(SourceOp::Keep);
+            let m = v["mic"].as_str().map(to_op).unwrap_or(SourceOp::Keep);
+            crate::audio::set_route(shared, o, m);
+        }
+        "run" => {
+            if let Some(i) = v["index"].as_u64() {
+                shared.event(Event::Hotkey(i as usize));
+            }
+        }
+        "hotkey_set" => {
+            let (Some(i), Some(keys)) = (v["index"].as_u64(), v["keys"].as_str()) else { return };
+            if let Err(e) = monkvm_core::hotkey::Hotkey::parse(keys) {
+                shared.set_error(Some(format!("Kısayol: {e}")));
+                return;
+            }
+            {
+                let mut cfg = shared.cfg.write().unwrap();
+                let Some(h) = cfg.hotkeys.get_mut(i as usize) else { return };
+                info!("hotkey {} -> {keys}", h.keys);
+                h.keys = keys.to_string();
+                if let Err(e) = cfg.save(&shared.cfg_path) {
+                    warn!("save: {e}");
+                    return;
+                }
+            }
+            crate::reload_config(shared);
+        }
+        "pair" => crate::net_host::pairing_answer(shared, v["accept"].as_bool().unwrap_or(false)),
+        "detect" => shared.event(Event::DetectSources),
+        _ if from_mac => {}
+        "autostart" => {
+            let on = !crate::autostart::enabled();
+            if let Err(e) = crate::autostart::set(on) {
+                warn!("autostart: {e}");
+            }
+        }
+        "open_config" => crate::tray::open_path(&shared.cfg_path.to_string_lossy()),
+        "open_logs" => {
+            if let Some(p) = monkvm_core::logger::path() {
+                crate::tray::open_path(&p.to_string_lossy());
+            }
+        }
+        "diag" => {
+            let p = crate::diag::write_report(shared);
+            crate::tray::open_path(&p.to_string_lossy());
+        }
+        "quit" => crate::quit(shared),
+        _ => {}
+    }
+    shared.tray_refresh();
 }

@@ -74,6 +74,8 @@ pub struct Shared {
     pub mac_cursor: Mutex<Option<(String, f64, f64)>>,
     pub last_error: Mutex<Option<String>>,
     pub clipboard_echo: Mutex<Option<String>>,
+    /// Problem reported by the Mac audio side (shown in the panel).
+    pub audio_note: Mutex<Option<String>>,
     pub stats: Stats,
     pub started: Instant,
     pub quitting: AtomicBool,

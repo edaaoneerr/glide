@@ -209,7 +209,7 @@ unsafe fn menu(hwnd: HWND) {
     on_command(sh, cmd as usize);
 }
 
-fn describe(sh: &Shared, a: &monkvm_core::config::Action) -> String {
+pub fn describe(sh: &Shared, a: &monkvm_core::config::Action) -> String {
     use monkvm_core::layout::{ControlSpec, SourceOp};
     let w = sh.world.lock().unwrap();
     let mut parts: Vec<String> = a
@@ -283,13 +283,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_TRAY => {
             let ev = (lp & 0xFFFF) as u32;
-            if ev == WM_RBUTTONUP || ev == WM_LBUTTONUP {
+            if ev == WM_LBUTTONUP {
+                if let Some(sh) = sh {
+                    crate::panel::toggle(sh);
+                }
+            } else if ev == WM_RBUTTONUP {
                 menu(hwnd);
             }
             0
         }
         WM_TRAY_REFRESH => {
             update_icon(hwnd);
+            crate::panel::push_state();
+            if let Some(sh) = sh {
+                crate::hub::push_mac_state(sh);
+            }
+            0
+        }
+        crate::panel::WM_PANEL_SHOW => {
+            if let Some(sh) = sh {
+                if !crate::panel::is_open() {
+                    crate::panel::toggle(sh);
+                } else {
+                    crate::panel::push_state();
+                }
+            }
             0
         }
         WM_DISPLAYCHANGE => {

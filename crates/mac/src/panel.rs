@@ -1,0 +1,243 @@
+//! Menu-bar panel: a borderless, blurred (NSVisualEffectView) panel under
+//! the status item with the shared HTML UI in a WKWebView.  The web view is
+//! created when the panel opens and released 30 s after it closes.
+//! Everything here runs on the main thread.
+
+use crate::agent;
+use crate::ffi::*;
+use monkvm_core::proto::AgentMsg;
+use monkvm_core::{info, warn};
+use std::ffi::c_void;
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use std::sync::Mutex;
+
+const HTML: &str = include_str!("../../../packaging/ui/panel.html");
+const W: f64 = 360.0;
+const H: f64 = 640.0;
+
+#[link(name = "WebKit", kind = "framework")]
+extern "C" {}
+
+static PANEL: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+static WEB: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+static HANDLER: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+static OPEN: AtomicBool = AtomicBool::new(false);
+static CLOSE_GEN: AtomicU64 = AtomicU64::new(0);
+/// Last state JSON from Windows (None = not connected).
+static REMOTE: Mutex<Option<serde_json::Value>> = Mutex::new(None);
+
+pub fn is_open() -> bool {
+    OPEN.load(Ordering::Relaxed)
+}
+
+unsafe fn handler() -> Id {
+    let h = HANDLER.load(Ordering::Acquire);
+    if !h.is_null() {
+        return h;
+    }
+    let cls = objc_allocateClassPair(class("NSObject"), c"MonkvmPanelHandler".as_ptr(), 0);
+    class_addMethod(
+        cls,
+        sel("userContentController:didReceiveScriptMessage:"),
+        on_script as *const c_void,
+        c"v@:@@".as_ptr(),
+    );
+    class_addMethod(cls, sel("windowDidResignKey:"), on_resign as *const c_void, c"v@:@".as_ptr());
+    objc_registerClassPair(cls);
+    let h = msg!(Id; msg!(Id; cls, "alloc"), "init");
+    HANDLER.store(h, Ordering::Release);
+    h
+}
+
+extern "C" fn can_become_key(_this: Id, _cmd: Sel) -> bool {
+    true
+}
+
+unsafe fn panel() -> Id {
+    let p = PANEL.load(Ordering::Acquire);
+    if !p.is_null() {
+        return p;
+    }
+    // NSPanel subclass that can take keyboard focus while borderless.
+    let cls = objc_allocateClassPair(class("NSPanel"), c"MonkvmPanel".as_ptr(), 0);
+    class_addMethod(cls, sel("canBecomeKeyWindow"), can_become_key as *const c_void, c"c@:".as_ptr());
+    objc_registerClassPair(cls);
+    let rect = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: W, height: H } };
+    let style: usize = 1 << 7; // borderless | non-activating panel
+    let p = msg!(Id; msg!(Id; cls, "alloc"), "initWithContentRect:styleMask:backing:defer:",
+        rect => CGRect, style => usize, 2usize => usize, false => bool);
+    msg!((); p, "setOpaque:", false => bool);
+    msg!((); p, "setBackgroundColor:", msg!(Id; class("NSColor"), "clearColor") => Id);
+    msg!((); p, "setHasShadow:", true => bool);
+    msg!((); p, "setLevel:", 101isize => isize); // pop-up menu level
+    msg!((); p, "setCollectionBehavior:", 257usize => usize); // all spaces, transient
+    msg!((); p, "setReleasedWhenClosed:", false => bool);
+    msg!((); p, "setHidesOnDeactivate:", false => bool);
+    msg!((); p, "setDelegate:", handler() => Id);
+
+    let fx = msg!(Id; msg!(Id; class("NSVisualEffectView"), "alloc"), "initWithFrame:", rect => CGRect);
+    msg!((); fx, "setMaterial:", 6isize => isize); // popover
+    msg!((); fx, "setBlendingMode:", 0isize => isize); // behind window
+    msg!((); fx, "setState:", 1isize => isize); // always active
+    msg!((); fx, "setWantsLayer:", true => bool);
+    let layer = msg!(Id; fx, "layer");
+    msg!((); layer, "setCornerRadius:", 12.0f64 => f64);
+    msg!((); layer, "setMasksToBounds:", true => bool);
+    msg!((); p, "setContentView:", fx => Id);
+    PANEL.store(p, Ordering::Release);
+    p
+}
+
+unsafe fn ensure_web() -> Id {
+    let w = WEB.load(Ordering::Acquire);
+    if !w.is_null() {
+        return w;
+    }
+    let p = panel();
+    let fx = msg!(Id; p, "contentView");
+    let cfg = msg!(Id; msg!(Id; class("WKWebViewConfiguration"), "alloc"), "init");
+    let ucc = msg!(Id; cfg, "userContentController");
+    msg!((); ucc, "addScriptMessageHandler:name:", handler() => Id, nsstring("monkvm") => Id);
+    let js = nsstring("document.documentElement.classList.add('embedded','mac');");
+    let script = msg!(Id; msg!(Id; class("WKUserScript"), "alloc"), "initWithSource:injectionTime:forMainFrameOnly:",
+        js => Id, 0isize => isize, true => bool);
+    msg!((); ucc, "addUserScript:", script => Id);
+    let rect = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: W, height: H } };
+    let web = msg!(Id; msg!(Id; class("WKWebView"), "alloc"), "initWithFrame:configuration:", rect => CGRect, cfg => Id);
+    msg!((); web, "setValue:forKey:", msg!(Id; class("NSNumber"), "numberWithBool:", false => bool) => Id, nsstring("drawsBackground") => Id);
+    msg!((); web, "setAutoresizingMask:", 18usize => usize);
+    msg!((); fx, "addSubview:", web => Id);
+    msg!(Id; web, "loadHTMLString:baseURL:", nsstring(HTML) => Id, null_mut::<c_void>() => Id);
+    msg!((); cfg, "release");
+    WEB.store(web, Ordering::Release);
+    web
+}
+
+/// Status item clicked: toggle the panel under it.
+pub unsafe fn toggle(status_item: Id) {
+    if is_open() {
+        hide();
+        return;
+    }
+    let p = panel();
+    ensure_web();
+    let button = msg!(Id; status_item, "button");
+    let bw = msg!(Id; button, "window");
+    let f = msg_rect(bw, "frame");
+    let screen = msg!(Id; bw, "screen");
+    let vis = if screen.is_null() { f } else { msg_rect(screen, "visibleFrame") };
+    let h = H.min(vis.size.height - 16.0);
+    let x = (f.origin.x + f.size.width / 2.0 - W / 2.0).clamp(vis.origin.x + 8.0, vis.origin.x + vis.size.width - W - 8.0);
+    let y = f.origin.y - h - 6.0;
+    let frame = CGRect { origin: CGPoint { x, y }, size: CGSize { width: W, height: h } };
+    msg!((); p, "setFrame:display:", frame => CGRect, true => bool);
+    OPEN.store(true, Ordering::Relaxed);
+    CLOSE_GEN.fetch_add(1, Ordering::Relaxed);
+    let app = msg!(Id; class("NSApplication"), "sharedApplication");
+    msg!((); app, "activateIgnoringOtherApps:", true => bool);
+    msg!((); p, "makeKeyAndOrderFront:", null_mut::<c_void>() => Id);
+    agent::send(AgentMsg::UiCommand { json: r#"{"cmd":"ready"}"#.into() });
+    render();
+}
+
+pub unsafe fn hide() {
+    if !is_open() {
+        return;
+    }
+    OPEN.store(false, Ordering::Relaxed);
+    let p = PANEL.load(Ordering::Acquire);
+    if !p.is_null() {
+        msg!((); p, "orderOut:", null_mut::<c_void>() => Id);
+    }
+    agent::send(AgentMsg::UiCommand { json: r#"{"cmd":"closed"}"#.into() });
+    // Release the web view if the panel stays closed.
+    let gen = CLOSE_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        on_main(Box::new(move || unsafe {
+            if CLOSE_GEN.load(Ordering::Relaxed) == gen && !is_open() {
+                let w = WEB.swap(null_mut(), Ordering::AcqRel);
+                if !w.is_null() {
+                    let ucc = msg!(Id; msg!(Id; w, "configuration"), "userContentController");
+                    msg!((); ucc, "removeScriptMessageHandlerForName:", nsstring("monkvm") => Id);
+                    msg!((); w, "removeFromSuperview");
+                    msg!((); w, "release");
+                    info!("panel webview released");
+                }
+            }
+        }));
+    });
+}
+
+/// New state from Windows (network thread).
+pub fn remote_state(json: Option<serde_json::Value>) {
+    *REMOTE.lock().unwrap() = json;
+    on_main(Box::new(|| unsafe { render() }));
+}
+
+/// Compose and show the state: Windows' view of the world plus what only
+/// the Mac knows (login item, pairing, Windows PCs found on the network).
+pub unsafe fn render() {
+    if !is_open() {
+        return;
+    }
+    let w = WEB.load(Ordering::Acquire);
+    if w.is_null() {
+        return;
+    }
+    let st = agent::get().status.lock().unwrap().clone();
+    let mut v = if st.connected {
+        REMOTE.lock().unwrap().clone().unwrap_or_else(|| serde_json::json!({ "connected": true }))
+    } else {
+        serde_json::json!({ "connected": false, "monitors": [], "hotkeys": [], "audio": {} })
+    };
+    v["here"] = "mac".into();
+    v["autostart"] = crate::login_item_enabled().into();
+    v["version"] = monkvm_core::VERSION.into();
+    v["mac_error"] = st.error.clone().into();
+    let pair = crate::pairing::state();
+    if !pair.is_null() {
+        v["pairing"] = pair;
+    }
+    v["found"] = crate::pairing::found();
+    v["need_pairing"] = (!st.connected).into();
+    let js = format!("window.monkvm && monkvm.update({v})");
+    msg!((); w, "evaluateJavaScript:completionHandler:", nsstring(&js) => Id, null_mut::<c_void>() => Id);
+}
+
+extern "C" fn on_resign(_this: Id, _cmd: Sel, _n: Id) {
+    unsafe { hide() };
+}
+
+extern "C" fn on_script(_this: Id, _cmd: Sel, _ucc: Id, message: Id) {
+    unsafe {
+        let body = msg!(Id; message, "body");
+        let Some(s) = from_nsstring(body) else { return };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) else { return };
+        let a = agent::get();
+        match v["cmd"].as_str().unwrap_or("") {
+            "ready" => render(),
+            "close" => hide(),
+            "quit" => crate::ui::quit(),
+            "open_config" => crate::ui::open(&a.cfg_path.to_string_lossy()),
+            "open_logs" => crate::ui::open(&a.dir.join("log.txt").to_string_lossy()),
+            "diag" => crate::ui::open(&a.dir.to_string_lossy()),
+            "autostart" => {
+                let on = !crate::login_item_enabled();
+                if let Err(e) = crate::set_login_item(on) {
+                    warn!("login item: {e}");
+                }
+                render();
+            }
+            "discover" => crate::pairing::discover(),
+            "pair_start" => {
+                if let Some(ip) = v["ip"].as_str() {
+                    crate::pairing::start(ip.to_string(), v["port"].as_u64().unwrap_or(0) as u16);
+                }
+            }
+            "pair" if !crate::pairing::state().is_null() => crate::pairing::cancel(),
+            _ => agent::send(AgentMsg::UiCommand { json: s }),
+        }
+    }
+}
