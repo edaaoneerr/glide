@@ -432,6 +432,18 @@ fn switch_monitors(shared: &Arc<Shared>, changed: Vec<(usize, Computer)>) {
                 Err(e) => {
                     error!("{} -> {} failed: {e}", mon.name, to.name());
                     sh.set_error(Some(format!("{} geçişi başarısız", mon.name)));
+                    // The monitor did not switch: keep the model (and the saved
+                    // state) on what it really shows, or Windows would lose it.
+                    {
+                        let mut w = sh.world.lock().unwrap();
+                        if w.sources[mi] == Some(to) {
+                            w.sources[mi] = Some(to.other());
+                        }
+                    }
+                    crate::save_state(&sh);
+                    send_visible(&sh);
+                    sh.input(InputCmd::Refresh);
+                    sh.tray_refresh();
                 }
             }
         }));
