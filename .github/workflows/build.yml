@@ -80,8 +80,10 @@ jobs:
             security find-identity -v -p codesigning $KC || true
             ID=$(security find-identity -v -p codesigning $KC | grep "Developer ID Application" | head -1 | awk '{print $2}' || true)
             if [ -z "$ID" ]; then
-              echo "::error::No valid 'Developer ID Application' identity in MACOS_CERT_P12 (export the certificate together with its private key)"
-              exit 1
+              echo "::warning::No valid 'Developer ID Application' identity in MACOS_CERT_P12 (export the certificate together with its private key). Falling back to ad-hoc signing."
+              codesign --force --deep --sign - $APP
+              cd dist && ditto -c -k --keepParent monkvm.app monkvm-mac.zip
+              exit 0
             fi
             codesign --force --options runtime --timestamp \
               --entitlements packaging/macos/entitlements.plist --sign "$ID" $APP
