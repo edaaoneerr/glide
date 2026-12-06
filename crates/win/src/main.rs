@@ -7,6 +7,8 @@ fn main() {
 }
 
 #[cfg(windows)]
+mod arrange;
+#[cfg(windows)]
 mod audio;
 #[cfg(windows)]
 mod autostart;

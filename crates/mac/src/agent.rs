@@ -79,8 +79,17 @@ pub fn init(cfg: Config, cfg_path: PathBuf, dir: PathBuf) -> Arc<Agent> {
 /// Re-read displays (on start and on every display reconfiguration).
 pub fn refresh_displays(send_now: bool) {
     let a = get();
-    if displays::ensure_primary(&a.cfg.mac.primary) {
-        info!("made {} the main display again", a.cfg.mac.primary);
+    let want = {
+        let inj = a.inj.lock().unwrap();
+        let ds: Vec<_> = displays::enumerate().into_iter().map(|d| d.os).collect();
+        if a.cfg.mac.primary_follows {
+            crate::winmove::desired_primary(&a.cfg.mac.primary, &inj.visible, &ds)
+        } else {
+            a.cfg.mac.primary.clone()
+        }
+    };
+    if displays::ensure_primary(&want) {
+        info!("made {want} the main display");
         // The change triggers another reconfiguration callback which sends
         // the new layout; enumerate now anyway for the current state.
     }
@@ -273,6 +282,7 @@ fn handle(m: HostMsg) {
                 inj.park = park;
             }
             update_confine();
+            crate::winmove::after_visible_change();
         }
         HostMsg::UiState { json } => {
             crate::panel::remote_state(serde_json::from_str(&json).ok());

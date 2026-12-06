@@ -26,6 +26,24 @@ pub struct Config {
     pub detect: Detect,
     pub layout_editor: Editor,
     pub audio: AudioCfg,
+    pub windows: WindowsOpts,
+}
+
+/// Windows desktop behaviour when a monitor shows the Mac.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowsOpts {
+    /// The main display follows the monitors Windows can see: the configured
+    /// primary (`mac.primary` ids) when visible, otherwise the remaining one.
+    pub primary_follows: bool,
+    /// Move windows off monitors that show the Mac, and back when they return.
+    pub move_windows: bool,
+}
+
+impl Default for WindowsOpts {
+    fn default() -> Self {
+        WindowsOpts { primary_follows: true, move_windows: true }
+    }
 }
 
 /// Headset sharing.  The headset is attached to Windows; Mac sound can be
@@ -116,6 +134,11 @@ pub struct MacOpts {
     /// display when a monitor disappears during an input switch and does not
     /// move it back.  Empty = leave macOS alone.
     pub primary: String,
+    /// When only some monitors show the Mac, make one of them the main
+    /// display (the configured primary if it is among them).
+    pub primary_follows: bool,
+    /// Move windows off displays that show Windows, and back later.
+    pub move_windows: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -242,7 +265,7 @@ impl Default for Input {
 
 impl Default for MacOpts {
     fn default() -> Self {
-        MacOpts { swap_iso_keys: false, keyboard_type: 41, remap: BTreeMap::new(), confine_local_cursor: true, primary: "GSM5CEC|GSM5CEB".into() }
+        MacOpts { swap_iso_keys: false, keyboard_type: 41, remap: BTreeMap::new(), confine_local_cursor: true, primary: "GSM5CEC|GSM5CEB".into(), primary_follows: true, move_windows: true }
     }
 }
 
@@ -284,6 +307,7 @@ impl Default for Config {
             detect: Detect::default(),
             layout_editor: Editor::default(),
             audio: AudioCfg::default(),
+            windows: WindowsOpts::default(),
             monitors: vec![
                 MonitorCfg {
                     name: "ASUS".into(),

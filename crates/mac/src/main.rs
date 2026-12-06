@@ -24,6 +24,8 @@ mod pairing;
 mod panel;
 #[cfg(target_os = "macos")]
 mod ui;
+#[cfg(target_os = "macos")]
+mod winmove;
 
 #[cfg(target_os = "macos")]
 fn plist_path() -> std::path::PathBuf {

@@ -372,6 +372,7 @@ pub fn execute(shared: &Arc<Shared>, a: &Action) {
     if !changed.is_empty() {
         crate::save_state(shared);
         switch_monitors(shared, changed);
+        crate::arrange::after_switch(shared);
     }
     // 2. Tell the Mac which of its displays are visible now.
     send_visible(shared);
