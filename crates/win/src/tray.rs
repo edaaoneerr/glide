@@ -54,7 +54,8 @@ fn copy_w(dst: &mut [u16], s: &str) {
 }
 
 /// A tiny generated icon: two monitors; the colour shows who has control.
-unsafe fn make_icon(color: u32) -> HICON {
+/// `dot` adds a green "connected" dot in the corner.
+unsafe fn make_icon(color: u32, dot: bool) -> HICON {
     let (w, h) = (16i32, 16i32);
     let mut color_bits = vec![0u32; (w * h) as usize];
     for y in 0..h {
@@ -63,7 +64,10 @@ unsafe fn make_icon(color: u32) -> HICON {
             let right = (9..=14).contains(&x) && (3..=10).contains(&y);
             let stand = (y == 12) && ((3..=4).contains(&x) || (11..=12).contains(&x));
             let edge = (x == 1 || x == 6 || x == 9 || x == 14 || y == 3 || y == 10) && (left || right);
-            let px = if edge || stand {
+            let in_dot = dot && (11..=15).contains(&x) && (11..=15).contains(&y) && !((x == 11 || x == 15) && (y == 11 || y == 15));
+            let px = if in_dot {
+                0xFF30_D158
+            } else if edge || stand {
                 0xFF20_2020
             } else if left || right {
                 color
@@ -87,9 +91,9 @@ pub fn run(shared: Arc<Shared>) {
     let _ = SHARED.set(shared.clone());
     unsafe {
         ICONS = [
-            make_icon(0xFF80_8080) as isize, // grey: Mac offline
-            make_icon(0xFF29_7BE6) as isize, // blue: Windows has control
-            make_icon(0xFFE6_7E22) as isize, // orange: Mac has control
+            make_icon(0xFF80_8080, false) as isize, // grey: Mac offline
+            make_icon(0xFF29_7BE6, true) as isize, // blue: Windows has control
+            make_icon(0xFFE6_7E22, true) as isize, // orange: Mac has control
         ];
         let hinst = GetModuleHandleW(null());
         let cls = wide("monkvm_tray");
