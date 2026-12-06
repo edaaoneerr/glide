@@ -62,7 +62,7 @@ jobs:
           APP=dist/monkvm.app
           if [ -z "${CERT_P12:-}" ]; then
             echo "No signing secrets: ad-hoc signature"
-            codesign --force --deep --sign - $APP
+            codesign --force --deep --sign - --identifier com.monkvm.agent -r='designated => identifier "com.monkvm.agent"' $APP
           else
             KC=$RUNNER_TEMP/sign.keychain-db
             KCPW=$(uuidgen)
@@ -81,7 +81,7 @@ jobs:
             ID=$(security find-identity -v -p codesigning $KC | grep "Developer ID Application" | head -1 | awk '{print $2}' || true)
             if [ -z "$ID" ]; then
               echo "::warning::No valid 'Developer ID Application' identity in MACOS_CERT_P12 (export the certificate together with its private key). Falling back to ad-hoc signing."
-              codesign --force --deep --sign - $APP
+              codesign --force --deep --sign - --identifier com.monkvm.agent -r='designated => identifier "com.monkvm.agent"' $APP
               cd dist && ditto -c -k --keepParent monkvm.app monkvm-mac.zip
               exit 0
             fi
