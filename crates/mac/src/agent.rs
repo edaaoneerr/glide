@@ -22,6 +22,7 @@ pub struct Status {
     pub hotkeys: Vec<(String, u8, u16)>,
     pub error: Option<String>,
     pub host_status: String,
+    pub audio: monkvm_core::audio::Routes,
 }
 
 pub struct Agent {
@@ -165,6 +166,7 @@ fn session(host: &str, key: &[u8; 32], hb: u64) -> Result<(), String> {
         let _ = writer.send_msg(&AgentMsg::PermissionMissing { what: "Erişilebilirlik (Accessibility)".into() });
     }
     *a.writer.lock().unwrap() = Some(writer);
+    crate::audio::set_host_ip(Some(addr.ip()));
     info!("connected to {host}");
     set_status(|s| {
         s.connected = true;
@@ -173,6 +175,7 @@ fn session(host: &str, key: &[u8; 32], hb: u64) -> Result<(), String> {
     loop {
         let b = reader.recv(Some(Duration::from_millis(hb * 4))).map_err(|e| {
             warn!("connection lost: {e}");
+            crate::audio::set_host_ip(None);
             e.to_string()
         })?;
         let m: HostMsg = proto::decode(&b)?;
@@ -236,6 +239,10 @@ fn handle(m: HostMsg) {
                 inj.park = park;
             }
             update_confine();
+        }
+        HostMsg::Audio { routes, key, port, buffer_ms, mic_device } => {
+            set_status(|s| s.audio = routes.clone());
+            std::thread::spawn(move || crate::audio::apply(routes, &key, port, buffer_ms, &mic_device));
         }
         HostMsg::ClipChunk { id, last, data } => {
             static ASM: Mutex<Option<monkvm_core::clip::Assembler>> = Mutex::new(None);

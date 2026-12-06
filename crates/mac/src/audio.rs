@@ -1,0 +1,560 @@
+//! Headset sharing on the Mac (raw CoreAudio, no binding crates).
+//!
+//! * output -> Windows headset: a Core Audio process tap (macOS 14.2+)
+//!   captures the system mix and mutes the Mac speakers while it runs; the
+//!   audio goes to Windows over UDP.
+//! * Windows microphone -> Mac: received over UDP and played into a virtual
+//!   loopback device (e.g. BlackHole 2ch), which apps use as microphone.
+//!
+//! The tap API is looked up at run time so the app still starts on older
+//! macOS versions.  Nothing runs while both routes point at Windows.
+
+use crate::ffi::*;
+use crate::msg;
+use monkvm_core::audio::*;
+use monkvm_core::proto::AgentMsg;
+use monkvm_core::{info, warn};
+use std::ffi::{c_void, CString};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+// ------------------------------------------------------------------ FFI --
+
+type OSStatus = i32;
+type AudioObjectID = u32;
+type IOProcID = *mut c_void;
+
+#[repr(C)]
+struct PropAddr {
+    selector: u32,
+    scope: u32,
+    element: u32,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+struct Asbd {
+    rate: f64,
+    format_id: u32,
+    flags: u32,
+    bytes_per_packet: u32,
+    frames_per_packet: u32,
+    bytes_per_frame: u32,
+    channels: u32,
+    bits: u32,
+    reserved: u32,
+}
+
+#[repr(C)]
+struct AudioBuffer {
+    channels: u32,
+    bytes: u32,
+    data: *mut c_void,
+}
+
+#[repr(C)]
+struct AudioBufferList {
+    count: u32,
+    buffers: [AudioBuffer; 1],
+}
+
+impl AudioBufferList {
+    unsafe fn bufs<'a>(p: *const AudioBufferList) -> &'a [AudioBuffer] {
+        if p.is_null() {
+            return &[];
+        }
+        std::slice::from_raw_parts((*p).buffers.as_ptr(), (*p).count as usize)
+    }
+}
+
+type IOProc = unsafe extern "C" fn(
+    AudioObjectID,
+    *const c_void,
+    *const AudioBufferList,
+    *const c_void,
+    *mut AudioBufferList,
+    *const c_void,
+    *mut c_void,
+) -> OSStatus;
+
+#[link(name = "CoreAudio", kind = "framework")]
+extern "C" {
+    fn AudioObjectGetPropertyData(
+        obj: AudioObjectID,
+        addr: *const PropAddr,
+        qsize: u32,
+        q: *const c_void,
+        size: *mut u32,
+        out: *mut c_void,
+    ) -> OSStatus;
+    fn AudioObjectGetPropertyDataSize(obj: AudioObjectID, addr: *const PropAddr, qsize: u32, q: *const c_void, size: *mut u32)
+        -> OSStatus;
+    fn AudioHardwareCreateAggregateDevice(desc: Id, out: *mut AudioObjectID) -> OSStatus;
+    fn AudioHardwareDestroyAggregateDevice(dev: AudioObjectID) -> OSStatus;
+    fn AudioDeviceCreateIOProcID(dev: AudioObjectID, p: IOProc, client: *mut c_void, out: *mut IOProcID) -> OSStatus;
+    fn AudioDeviceDestroyIOProcID(dev: AudioObjectID, id: IOProcID) -> OSStatus;
+    fn AudioDeviceStart(dev: AudioObjectID, id: IOProcID) -> OSStatus;
+    fn AudioDeviceStop(dev: AudioObjectID, id: IOProcID) -> OSStatus;
+}
+
+extern "C" {
+    fn dlsym(handle: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
+}
+const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+
+const fn fourcc(s: &[u8; 4]) -> u32 {
+    ((s[0] as u32) << 24) | ((s[1] as u32) << 16) | ((s[2] as u32) << 8) | s[3] as u32
+}
+const SYSTEM: AudioObjectID = 1;
+const GLOBAL: u32 = fourcc(b"glob");
+const SCOPE_OUT: u32 = fourcc(b"outp");
+
+fn addr(sel: &[u8; 4], scope: u32) -> PropAddr {
+    PropAddr { selector: fourcc(sel), scope, element: 0 }
+}
+
+unsafe fn get_u32(obj: AudioObjectID, sel: &[u8; 4]) -> Option<u32> {
+    let a = addr(sel, GLOBAL);
+    let mut v = 0u32;
+    let mut n = 4u32;
+    (AudioObjectGetPropertyData(obj, &a, 0, std::ptr::null(), &mut n, &mut v as *mut _ as _) == 0).then_some(v)
+}
+
+unsafe fn get_f64(obj: AudioObjectID, sel: &[u8; 4]) -> Option<f64> {
+    let a = addr(sel, GLOBAL);
+    let mut v = 0f64;
+    let mut n = 8u32;
+    (AudioObjectGetPropertyData(obj, &a, 0, std::ptr::null(), &mut n, &mut v as *mut _ as _) == 0).then_some(v)
+}
+
+unsafe fn get_string(obj: AudioObjectID, sel: &[u8; 4]) -> Option<String> {
+    let a = addr(sel, GLOBAL);
+    let mut v: Id = std::ptr::null_mut();
+    let mut n = std::mem::size_of::<Id>() as u32;
+    if AudioObjectGetPropertyData(obj, &a, 0, std::ptr::null(), &mut n, &mut v as *mut _ as _) != 0 {
+        return None;
+    }
+    let s = from_nsstring(v);
+    if !v.is_null() {
+        msg!((); v, "release");
+    }
+    s
+}
+
+unsafe fn devices() -> Vec<AudioObjectID> {
+    let a = addr(b"dev#", GLOBAL);
+    let mut n = 0u32;
+    if AudioObjectGetPropertyDataSize(SYSTEM, &a, 0, std::ptr::null(), &mut n) != 0 {
+        return vec![];
+    }
+    let mut v = vec![0u32; n as usize / 4];
+    if AudioObjectGetPropertyData(SYSTEM, &a, 0, std::ptr::null(), &mut n, v.as_mut_ptr() as _) != 0 {
+        return vec![];
+    }
+    v
+}
+
+/// Output-capable device whose name contains `want` (case-insensitive).
+unsafe fn find_output_device(want: &str) -> Option<(AudioObjectID, String)> {
+    let w = want.to_lowercase();
+    for d in devices() {
+        let name = get_string(d, b"lnam").unwrap_or_default();
+        if !name.to_lowercase().contains(&w) {
+            continue;
+        }
+        let a = addr(b"slay", SCOPE_OUT); // stream configuration
+        let mut n = 0u32;
+        if AudioObjectGetPropertyDataSize(d, &a, 0, std::ptr::null(), &mut n) == 0 && n > 8 {
+            return Some((d, name));
+        }
+    }
+    None
+}
+
+fn sym(name: &str) -> *mut c_void {
+    let c = CString::new(name).unwrap();
+    unsafe { dlsym(RTLD_DEFAULT, c.as_ptr()) }
+}
+
+unsafe fn nsnum(v: i64) -> Id {
+    msg!(Id; class("NSNumber"), "numberWithLongLong:", v => i64)
+}
+
+unsafe fn dict(pairs: &[(&str, Id)]) -> Id {
+    let d = msg!(Id; class("NSMutableDictionary"), "dictionary");
+    for (k, v) in pairs {
+        msg!((); d, "setObject:forKey:", *v => Id, nsstring(k) => Id);
+    }
+    d
+}
+
+unsafe fn array(items: &[Id]) -> Id {
+    msg!(Id; class("NSArray"), "arrayWithObjects:count:", items.as_ptr() => *const Id, items.len() => usize)
+}
+
+unsafe fn responds(obj: Id, s: &str) -> bool {
+    msg!(bool; obj, "respondsToSelector:", sel(s) => Sel)
+}
+
+// --------------------------------------------------------------- engine --
+
+struct Shared {
+    sock: UdpSocket,
+    to: SocketAddr,
+    crypto: Crypto,
+    stop: AtomicBool,
+    mic: Mutex<Jitter>,
+}
+
+/// State touched only from the tap's IO thread.
+struct TapCtx {
+    sh: Arc<Shared>,
+    rate: u32,
+    rs: Resampler,
+    stereo: Vec<f32>,
+    acc: Vec<f32>,
+    frame: Vec<i16>,
+    seq: u64,
+}
+
+/// State touched only from the virtual-mic device's IO thread.
+struct MicCtx {
+    sh: Arc<Shared>,
+    rs: Resampler,
+    pending: Vec<f32>,
+    tmp16: Vec<i16>,
+    tmpf: Vec<f32>,
+}
+
+struct Tap {
+    tap: AudioObjectID,
+    agg: AudioObjectID,
+    proc_id: IOProcID,
+    ctx: *mut TapCtx,
+}
+
+struct MicOut {
+    dev: AudioObjectID,
+    proc_id: IOProcID,
+    ctx: *mut MicCtx,
+}
+
+struct Engine {
+    sh: Arc<Shared>,
+    tap: Option<Tap>,
+    mic: Option<MicOut>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+unsafe impl Send for Engine {}
+
+static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+static HOST_IP: Mutex<Option<IpAddr>> = Mutex::new(None);
+
+pub fn set_host_ip(ip: Option<IpAddr>) {
+    *HOST_IP.lock().unwrap() = ip;
+    if ip.is_none() {
+        stop();
+    }
+}
+
+pub fn stop() {
+    if let Some(e) = ENGINE.lock().unwrap().take() {
+        e.stop();
+    }
+}
+
+fn state(ok: bool, text: String) {
+    if ok {
+        info!("audio: {text}");
+    } else {
+        warn!("audio: {text}");
+    }
+    crate::agent::send(AgentMsg::AudioState { ok, text });
+}
+
+/// Apply routes from the host.
+pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: &str) {
+    stop();
+    if !routes.any() {
+        return;
+    }
+    let Some(ip) = *HOST_IP.lock().unwrap() else { return };
+    let Ok(key) = <[u8; 32]>::try_from(key) else { return };
+    let sock = match UdpSocket::bind(("0.0.0.0", 0)) {
+        Ok(s) => s,
+        Err(e) => return state(false, format!("UDP: {e}")),
+    };
+    sock.set_read_timeout(Some(Duration::from_millis(200))).ok();
+    let sh = Arc::new(Shared {
+        sock,
+        to: SocketAddr::new(ip, port),
+        crypto: Crypto::new(&key),
+        stop: AtomicBool::new(false),
+        mic: Mutex::new(Jitter::new(1, buffer_ms)),
+    });
+    let mut eng = Engine { sh: sh.clone(), tap: None, mic: None, threads: Vec::new() };
+
+    // Keepalive (tells Windows where to send the microphone) + receiver.
+    {
+        let ka = sh.clone();
+        eng.threads.push(std::thread::spawn(move || {
+            let mut seq = 0u64;
+            while !ka.stop.load(Ordering::Relaxed) {
+                seq += 1;
+                let _ = ka.sock.send_to(&ka.crypto.seal(K_HELLO, seq, &[]), ka.to);
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }));
+    }
+    if routes.mic_to_mac {
+        let rx = sh.clone();
+        eng.threads.push(std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while !rx.stop.load(Ordering::Relaxed) {
+                let Ok((n, _)) = rx.sock.recv_from(&mut buf) else { continue };
+                if let Some((K_MIC, seq, s)) = rx.crypto.open(&buf[..n]) {
+                    rx.mic.lock().unwrap().push(seq, &s);
+                }
+            }
+        }));
+        match unsafe { start_mic(&sh, mic_device) } {
+            Ok((m, name)) => {
+                eng.mic = Some(m);
+                state(true, format!("mikrofon -> {name}"));
+            }
+            Err(e) => state(false, e),
+        }
+    }
+    if routes.out_to_mac {
+        match unsafe { start_tap(&sh) } {
+            Ok(t) => {
+                eng.tap = Some(t);
+                state(true, "Mac sesi kulaklığa gidiyor".into());
+            }
+            Err(e) => state(false, e),
+        }
+    }
+    *ENGINE.lock().unwrap() = Some(eng);
+}
+
+impl Engine {
+    fn stop(self) {
+        self.sh.stop.store(true, Ordering::Relaxed);
+        unsafe {
+            if let Some(t) = self.tap {
+                AudioDeviceStop(t.agg, t.proc_id);
+                AudioDeviceDestroyIOProcID(t.agg, t.proc_id);
+                AudioHardwareDestroyAggregateDevice(t.agg);
+                let f = sym("AudioHardwareDestroyProcessTap");
+                if !f.is_null() {
+                    let f: unsafe extern "C" fn(AudioObjectID) -> OSStatus = std::mem::transmute(f);
+                    f(t.tap);
+                }
+                drop(Box::from_raw(t.ctx));
+            }
+            if let Some(m) = self.mic {
+                AudioDeviceStop(m.dev, m.proc_id);
+                AudioDeviceDestroyIOProcID(m.dev, m.proc_id);
+                drop(Box::from_raw(m.ctx));
+            }
+        }
+        for t in self.threads {
+            let _ = t.join();
+        }
+        info!("audio: stopped");
+    }
+}
+
+unsafe fn start_tap(sh: &Arc<Shared>) -> Result<Tap, String> {
+    let create = sym("AudioHardwareCreateProcessTap");
+    let cls = class("CATapDescription");
+    if create.is_null() || cls.is_null() {
+        return Err("Mac sesini aktarmak için macOS 14.2 veya üstü gerekiyor".into());
+    }
+    let create: unsafe extern "C" fn(Id, *mut AudioObjectID) -> OSStatus = std::mem::transmute(create);
+    let pool = msg!(Id; msg!(Id; class("NSAutoreleasePool"), "alloc"), "init");
+    let r = (|| {
+        let desc = msg!(Id; msg!(Id; cls, "alloc"), "initStereoGlobalTapButExcludeProcesses:", array(&[]) => Id);
+        if desc.is_null() {
+            return Err("CATapDescription oluşturulamadı".to_string());
+        }
+        if responds(desc, "setMuteBehavior:") {
+            msg!((); desc, "setMuteBehavior:", 2isize => isize); // CATapMutedWhenTapped
+        }
+        if responds(desc, "setPrivateTap:") {
+            msg!((); desc, "setPrivateTap:", true => bool);
+        }
+        if responds(desc, "setName:") {
+            msg!((); desc, "setName:", nsstring("monkvm") => Id);
+        }
+        let uuid = from_nsstring(msg!(Id; msg!(Id; desc, "UUID"), "UUIDString")).unwrap_or_default();
+        let mut tap = 0u32;
+        let st = create(desc, &mut tap);
+        msg!((); desc, "release");
+        if st != 0 || tap == 0 {
+            return Err(format!("ses yakalama başlatılamadı ({st}); Sistem Ayarları > Gizlilik > Ses Kaydı iznini kontrol et"));
+        }
+        // Tap format.
+        let mut f = Asbd::default();
+        let a = addr(b"tfmt", GLOBAL);
+        let mut n = std::mem::size_of::<Asbd>() as u32;
+        AudioObjectGetPropertyData(tap, &a, 0, std::ptr::null(), &mut n, &mut f as *mut _ as _);
+        let rate = if f.rate > 0.0 { f.rate as u32 } else { 48_000 };
+        // Aggregate device around the tap (private: invisible to other apps).
+        let out_dev = get_u32(SYSTEM, b"dOut").unwrap_or(0);
+        let out_uid = get_string(out_dev, b"uid ").unwrap_or_default();
+        let agg_uid = format!("com.monkvm.tap.{}", std::process::id());
+        let mut pairs = vec![
+            ("name", nsstring("monkvm tap")),
+            ("uid", nsstring(&agg_uid)),
+            ("private", nsnum(1)),
+            ("stacked", nsnum(0)),
+            ("tapautostart", nsnum(1)),
+            ("taps", array(&[dict(&[("uid", nsstring(&uuid)), ("drift", nsnum(1))])])),
+        ];
+        if !out_uid.is_empty() {
+            pairs.push(("master", nsstring(&out_uid)));
+            pairs.push(("subdevices", array(&[dict(&[("uid", nsstring(&out_uid))])])));
+        }
+        let mut agg = 0u32;
+        let st = AudioHardwareCreateAggregateDevice(dict(&pairs), &mut agg);
+        if st != 0 {
+            let f = sym("AudioHardwareDestroyProcessTap");
+            if !f.is_null() {
+                let f: unsafe extern "C" fn(AudioObjectID) -> OSStatus = std::mem::transmute(f);
+                f(tap);
+            }
+            return Err(format!("aggregate device ({st})"));
+        }
+        let ctx = Box::into_raw(Box::new(TapCtx {
+            sh: sh.clone(),
+            rate,
+            rs: Resampler::new(2, rate, RATE),
+            stereo: Vec::with_capacity(4096),
+            acc: Vec::with_capacity(8192),
+            frame: vec![0; FRAMES * 2],
+            seq: 0,
+        }));
+        let mut pid: IOProcID = std::ptr::null_mut();
+        let mut st = AudioDeviceCreateIOProcID(agg, tap_proc, ctx as _, &mut pid);
+        if st == 0 {
+            st = AudioDeviceStart(agg, pid);
+        }
+        if st != 0 {
+            AudioHardwareDestroyAggregateDevice(agg);
+            drop(Box::from_raw(ctx));
+            return Err(format!("ses yakalama izni yok ya da başlatılamadı ({st}); Sistem Ayarları > Gizlilik ve Güvenlik > Ekran ve Sistem Ses Kaydı"));
+        }
+        info!("audio: tap {tap} agg {agg} at {rate} Hz, {} ch (flags {:#x})", f.channels, f.flags);
+        Ok(Tap { tap, agg, proc_id: pid, ctx })
+    })();
+    msg!((); pool, "drain");
+    r
+}
+
+/// Read any float32 buffer layout as interleaved stereo.
+unsafe fn read_stereo(list: *const AudioBufferList, out: &mut Vec<f32>) {
+    out.clear();
+    let bufs = AudioBufferList::bufs(list);
+    match bufs {
+        [] => {}
+        [b] => {
+            let ch = b.channels.max(1) as usize;
+            let s = std::slice::from_raw_parts(b.data as *const f32, b.bytes as usize / 4);
+            for f in s.chunks_exact(ch) {
+                out.push(f[0]);
+                out.push(if ch > 1 { f[1] } else { f[0] });
+            }
+        }
+        [l, r, ..] => {
+            let l = std::slice::from_raw_parts(l.data as *const f32, l.bytes as usize / 4);
+            let r = std::slice::from_raw_parts(r.data as *const f32, r.bytes as usize / 4);
+            for (a, b) in l.iter().zip(r) {
+                out.push(*a);
+                out.push(*b);
+            }
+        }
+    }
+}
+
+unsafe extern "C" fn tap_proc(
+    _dev: AudioObjectID,
+    _now: *const c_void,
+    input: *const AudioBufferList,
+    _it: *const c_void,
+    _out: *mut AudioBufferList,
+    _ot: *const c_void,
+    client: *mut c_void,
+) -> OSStatus {
+    let c = &mut *(client as *mut TapCtx);
+    let _ = c.rate;
+    read_stereo(input, &mut c.stereo);
+    c.rs.process(&c.stereo, &mut c.acc);
+    while c.acc.len() >= FRAMES * 2 {
+        for (d, s) in c.frame.iter_mut().zip(c.acc.drain(..FRAMES * 2)) {
+            *d = f32_to_i16(s);
+        }
+        c.seq += 1;
+        let _ = c.sh.sock.send_to(&c.sh.crypto.seal(K_MAC_OUT, c.seq, &c.frame), c.sh.to);
+    }
+    0
+}
+
+unsafe fn start_mic(sh: &Arc<Shared>, want: &str) -> Result<(MicOut, String), String> {
+    let want = if want.trim().is_empty() { "BlackHole" } else { want };
+    let Some((dev, name)) = find_output_device(want) else {
+        return Err(format!("sanal mikrofon '{want}' bulunamadı (BlackHole 2ch kurulu mu?)"));
+    };
+    let rate = get_f64(dev, b"nsrt").unwrap_or(48_000.0) as u32;
+    let ctx = Box::into_raw(Box::new(MicCtx {
+        sh: sh.clone(),
+        rs: Resampler::new(1, RATE, rate),
+        pending: Vec::with_capacity(8192),
+        tmp16: vec![0; FRAMES],
+        tmpf: Vec::with_capacity(FRAMES),
+    }));
+    let mut pid: IOProcID = std::ptr::null_mut();
+    let mut st = AudioDeviceCreateIOProcID(dev, mic_proc, ctx as _, &mut pid);
+    if st == 0 {
+        st = AudioDeviceStart(dev, pid);
+    }
+    if st != 0 {
+        drop(Box::from_raw(ctx));
+        return Err(format!("{name} başlatılamadı ({st})"));
+    }
+    info!("audio: mic -> {name} at {rate} Hz");
+    Ok((MicOut { dev, proc_id: pid, ctx }, name))
+}
+
+unsafe extern "C" fn mic_proc(
+    _dev: AudioObjectID,
+    _now: *const c_void,
+    _input: *const AudioBufferList,
+    _it: *const c_void,
+    out: *mut AudioBufferList,
+    _ot: *const c_void,
+    client: *mut c_void,
+) -> OSStatus {
+    let c = &mut *(client as *mut MicCtx);
+    let bufs = AudioBufferList::bufs(out);
+    let Some(b0) = bufs.first() else { return 0 };
+    let frames = b0.bytes as usize / 4 / b0.channels.max(1) as usize;
+    while c.pending.len() < frames {
+        c.sh.mic.lock().unwrap().pull(&mut c.tmp16);
+        c.tmpf.clear();
+        c.tmpf.extend(c.tmp16.iter().map(|&s| i16_to_f32(s)));
+        c.rs.process(&c.tmpf, &mut c.pending);
+    }
+    for b in bufs {
+        let ch = b.channels.max(1) as usize;
+        let s = std::slice::from_raw_parts_mut(b.data as *mut f32, b.bytes as usize / 4);
+        for (i, f) in s.chunks_exact_mut(ch).enumerate().take(frames) {
+            f.fill(c.pending[i]);
+        }
+    }
+    c.pending.drain(..frames);
+    0
+}

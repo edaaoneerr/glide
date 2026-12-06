@@ -56,11 +56,14 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 send_hotkeys(&shared);
                 shared.input(InputCmd::Refresh);
                 shared.set_error(None);
+                crate::audio::new_session();
+                crate::audio::apply(&shared);
             }
             Some(Event::Disconnected { reason }) => {
                 warn!("Mac disconnected: {reason}");
                 *shared.peer.lock().unwrap() = None;
                 shared.world.lock().unwrap().mac_connected = false;
+                crate::audio::stop();
                 // Safety: keyboard and mouse always come back to Windows.
                 if shared.control() == Computer::Mac {
                     shared.input(InputCmd::GoLocal { point: None });
@@ -160,6 +163,22 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
                     shared.send(HostMsg::Warp { x, y });
                 }
                 _ => {}
+            }
+        }
+        AgentMsg::AudioState { ok, text } => {
+            if ok {
+                info!("Mac audio: {text}");
+            } else {
+                warn!("Mac audio: {text}");
+                shared.set_error(Some(format!("Ses: {text}")));
+            }
+        }
+        AgentMsg::AudioToggle { output } => {
+            use monkvm_core::layout::SourceOp;
+            if output {
+                crate::audio::set_route(shared, SourceOp::Toggle, SourceOp::Keep);
+            } else {
+                crate::audio::set_route(shared, SourceOp::Keep, SourceOp::Toggle);
             }
         }
         AgentMsg::ClipChunk { id, last, data } => {
@@ -361,6 +380,9 @@ pub fn execute(shared: &Arc<Shared>, a: &Action) {
             shared.input(InputCmd::GoLocal { point: placement.point.map(|p| (p.1 as i32, p.2 as i32)) });
         }
     }
+    if a.audio_output != monkvm_core::layout::SourceOp::Keep || a.audio_mic != monkvm_core::layout::SourceOp::Keep {
+        crate::audio::set_route(shared, a.audio_output, a.audio_mic);
+    }
     info!("action {} dispatched in {} us", a.label, t0.elapsed().as_micros());
     shared.tray_refresh();
 }
@@ -442,7 +464,7 @@ pub fn detect_sources(shared: &Arc<Shared>, verbose: bool) {
             (0..w.monitors.len()).any(|i| w.mon_visible_on(shared.control(), i))
         };
         if !still {
-            execute(shared, &Action { label: "auto".into(), sources: vec![], control: monkvm_core::layout::ControlSpec::Dynamic });
+            execute(shared, &Action { label: "auto".into(), sources: vec![], control: monkvm_core::layout::ControlSpec::Dynamic, audio_output: monkvm_core::layout::SourceOp::Keep, audio_mic: monkvm_core::layout::SourceOp::Keep });
         } else if p.point.is_some() && shared.control() == Computer::Win {
             shared.input(InputCmd::GoLocal { point: p.point.map(|p| (p.1 as i32, p.2 as i32)) });
         }

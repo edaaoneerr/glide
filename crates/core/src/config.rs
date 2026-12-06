@@ -25,6 +25,46 @@ pub struct Config {
     pub hotkeys: Vec<HotkeyCfg>,
     pub detect: Detect,
     pub layout_editor: Editor,
+    pub audio: AudioCfg,
+}
+
+/// Headset sharing.  The headset is attached to Windows; Mac sound can be
+/// played in it and its microphone can feed a virtual microphone on the Mac.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioCfg {
+    /// Where the headset output listens: "win" or "mac".
+    pub output: String,
+    /// Where the headset microphone goes: "win" or "mac".
+    pub mic: String,
+    /// Windows playback/capture device (name substring); empty = default device.
+    pub win_output_device: String,
+    pub win_input_device: String,
+    /// Mac virtual microphone device (name substring), e.g. "BlackHole".
+    pub mac_mic_device: String,
+    /// Jitter buffer target (ms).  Lower = less delay, more risk of crackles.
+    pub buffer_ms: u32,
+    pub port: u16,
+}
+
+impl Default for AudioCfg {
+    fn default() -> Self {
+        AudioCfg {
+            output: "win".into(),
+            mic: "win".into(),
+            win_output_device: String::new(),
+            win_input_device: String::new(),
+            mac_mic_device: "BlackHole".into(),
+            buffer_ms: 30,
+            port: crate::audio::DEFAULT_PORT,
+        }
+    }
+}
+
+impl AudioCfg {
+    pub fn routes(&self) -> crate::audio::Routes {
+        crate::audio::Routes { out_to_mac: self.output == "mac", mic_to_mac: self.mic == "mac" }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -164,6 +204,12 @@ pub struct HotkeyCfg {
     /// "win" | "mac" | "dynamic" | "keep"
     #[serde(default = "default_control")]
     pub control: String,
+    /// Headset output: "win" | "mac" | "toggle" (empty = unchanged).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub audio_output: String,
+    /// Headset microphone: "win" | "mac" | "toggle" (empty = unchanged).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub audio_mic: String,
 }
 
 fn default_control() -> String {
@@ -224,7 +270,7 @@ fn hk(keys: &str, lg: &str, asus: &str, control: &str) -> HotkeyCfg {
     if asus != "keep" {
         sources.insert("ASUS".into(), asus.into());
     }
-    HotkeyCfg { keys: keys.into(), sources, control: control.into() }
+    HotkeyCfg { keys: keys.into(), sources, control: control.into(), audio_output: String::new(), audio_mic: String::new() }
 }
 
 impl Default for Config {
@@ -237,6 +283,7 @@ impl Default for Config {
             mac: MacOpts::default(),
             detect: Detect::default(),
             layout_editor: Editor::default(),
+            audio: AudioCfg::default(),
             monitors: vec![
                 MonitorCfg {
                     name: "ASUS".into(),
@@ -292,6 +339,16 @@ pub struct Action {
     pub label: String,
     pub sources: Vec<(usize, SourceOp)>,
     pub control: ControlSpec,
+    pub audio_output: SourceOp,
+    pub audio_mic: SourceOp,
+}
+
+fn audio_op(s: &str) -> Result<SourceOp, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "" | "keep" => Ok(SourceOp::Keep),
+        "toggle" | "swap" => Ok(SourceOp::Toggle),
+        o => Computer::parse(o).map(SourceOp::Set).ok_or_else(|| format!("bad audio route '{o}'")),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -391,10 +448,17 @@ impl Config {
                 };
                 sources.push((i, op));
             }
+            let (audio_output, audio_mic) = match (audio_op(&h.audio_output), audio_op(&h.audio_mic)) {
+                (Ok(a), Ok(b)) => (a, b),
+                (Err(e), _) | (_, Err(e)) => {
+                    errs.push(format!("hotkey '{}': {e}", h.keys));
+                    continue;
+                }
+            };
             if bad {
                 continue;
             }
-            out.push(Binding { hotkey, action: Action { label: h.keys.clone(), sources, control } });
+            out.push(Binding { hotkey, action: Action { label: h.keys.clone(), sources, control, audio_output, audio_mic } });
         }
         // duplicate detection
         for i in 0..out.len() {
@@ -466,11 +530,11 @@ mod tests {
     #[test]
     fn errors_reported() {
         let mut c = Config::default();
-        c.hotkeys.push(HotkeyCfg { keys: "Ctrl+Alt+F1".into(), sources: BTreeMap::new(), control: "win".into() });
-        c.hotkeys.push(HotkeyCfg { keys: "Ctrl+Nope".into(), sources: BTreeMap::new(), control: "win".into() });
+        c.hotkeys.push(HotkeyCfg { keys: "Ctrl+Alt+F1".into(), sources: BTreeMap::new(), control: "win".into(), audio_output: String::new(), audio_mic: String::new() });
+        c.hotkeys.push(HotkeyCfg { keys: "Ctrl+Nope".into(), sources: BTreeMap::new(), control: "win".into(), audio_output: String::new(), audio_mic: String::new() });
         let mut s = BTreeMap::new();
         s.insert("Dell".into(), "mac".into());
-        c.hotkeys.push(HotkeyCfg { keys: "F13".into(), sources: s, control: "win".into() });
+        c.hotkeys.push(HotkeyCfg { keys: "F13".into(), sources: s, control: "win".into(), audio_output: String::new(), audio_mic: String::new() });
         let (_, errs) = c.bindings();
         assert_eq!(errs.len(), 3, "{errs:?}");
     }

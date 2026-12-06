@@ -39,6 +39,8 @@ const ID_DIAG: usize = 105;
 const ID_LOGS: usize = 106;
 const ID_AUTOSTART: usize = 107;
 const ID_QUIT: usize = 108;
+const ID_AUDIO_OUT: usize = 109;
+const ID_AUDIO_MIC: usize = 110;
 const ID_HOTKEY0: usize = 200;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -181,6 +183,13 @@ unsafe fn menu(hwnd: HWND) {
         add(ID_HOTKEY0 + i, &format!("{}\t{}", desc, b.action.label), 0);
     }
     AppendMenuW(m, MF_SEPARATOR, 0, null());
+    {
+        let a = sh.cfg.read().unwrap().audio.clone();
+        let flags = if sh.connected() { 0 } else { MF_GRAYED };
+        add(ID_AUDIO_OUT, "Kulaklıkta Mac sesini çal", flags | if a.output == "mac" { MF_CHECKED } else { 0 });
+        add(ID_AUDIO_MIC, "Mikrofonu Mac'e ver", flags | if a.mic == "mac" { MF_CHECKED } else { 0 });
+    }
+    AppendMenuW(m, MF_SEPARATOR, 0, null());
     add(ID_DETECT, "Monitör girişlerini algıla", 0);
     add(ID_EDITOR, "Fiziksel yerleşimi düzenle…", 0);
     add(ID_CONFIG, "Ayar dosyasını aç", 0);
@@ -248,6 +257,14 @@ fn on_command(sh: &Arc<Shared>, id: usize) {
             if let Err(e) = crate::autostart::set(on) {
                 warn!("autostart: {e}");
             }
+        }
+        ID_AUDIO_OUT => {
+            use monkvm_core::layout::SourceOp;
+            crate::audio::set_route(sh, SourceOp::Toggle, SourceOp::Keep)
+        }
+        ID_AUDIO_MIC => {
+            use monkvm_core::layout::SourceOp;
+            crate::audio::set_route(sh, SourceOp::Keep, SourceOp::Toggle)
         }
         ID_QUIT => crate::quit(sh),
         i if i >= ID_HOTKEY0 => sh.event(Event::Hotkey(i - ID_HOTKEY0)),

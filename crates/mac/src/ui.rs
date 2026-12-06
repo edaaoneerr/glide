@@ -23,6 +23,8 @@ const TAG_LOGS: isize = 3;
 const TAG_PERMS: isize = 4;
 const TAG_LOGIN: isize = 5;
 const TAG_QUIT: isize = 9;
+const TAG_AUDIO_OUT: isize = 10;
+const TAG_AUDIO_MIC: isize = 11;
 const TAG_HOTKEY0: isize = 100;
 
 pub fn accessibility_ok(prompt: bool) -> bool {
@@ -109,6 +111,9 @@ unsafe extern "C" fn menu_needs_update(_this: Id, _cmd: Sel, menu: Id) {
         add_item(menu, label, TAG_HOTKEY0 + i as isize, st.connected, false);
     }
     add_sep(menu);
+    add_item(menu, "Mac sesini kulaklıkta çal", TAG_AUDIO_OUT, st.connected, st.audio.out_to_mac);
+    add_item(menu, "Kulaklık mikrofonunu Mac'te kullan", TAG_AUDIO_MIC, st.connected, st.audio.mic_to_mac);
+    add_sep(menu);
     add_item(menu, "Ayar dosyasını aç", TAG_CONFIG, true, false);
     add_item(menu, "Kayıtları aç", TAG_LOGS, true, false);
     add_item(menu, "İzinleri kontrol et", TAG_PERMS, true, false);
@@ -121,6 +126,8 @@ unsafe extern "C" fn item_clicked(_this: Id, _cmd: Sel, item: Id) {
     let tag = msg!(isize; item, "tag");
     let a = agent::get();
     match tag {
+        TAG_AUDIO_OUT => agent::send(AgentMsg::AudioToggle { output: true }),
+        TAG_AUDIO_MIC => agent::send(AgentMsg::AudioToggle { output: false }),
         TAG_CONFIG => open(&a.cfg_path.to_string_lossy()),
         TAG_LOGS => open(&a.dir.join("log.txt").to_string_lossy()),
         TAG_PERMS => {

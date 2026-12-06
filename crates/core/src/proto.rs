@@ -37,6 +37,8 @@ pub enum HostMsg {
     Status { text: String },
     /// One chunk of a rich clipboard transfer (see clip.rs).
     ClipChunk { id: u32, last: bool, data: Vec<u8> },
+    /// Audio routes; the key encrypts UDP audio for this connection.
+    Audio { routes: crate::audio::Routes, key: Vec<u8>, port: u16, buffer_ms: u32, mic_device: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,6 +59,10 @@ pub enum AgentMsg {
     PermissionMissing { what: String },
     /// One chunk of a rich clipboard transfer (see clip.rs).
     ClipChunk { id: u32, last: bool, data: Vec<u8> },
+    /// Mac audio state for the status line ("ok" false = problem to show).
+    AudioState { ok: bool, text: String },
+    /// Toggle a headset route from the Mac menu (true = output, false = mic).
+    AudioToggle { output: bool },
 }
 
 pub fn encode<T: Serialize>(m: &T) -> Vec<u8> {

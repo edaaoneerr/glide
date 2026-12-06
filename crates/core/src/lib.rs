@@ -8,6 +8,7 @@
 //! * `hotkey`  – hotkey string parsing ("Ctrl+Alt+F1", "XButton2")
 //! * `logger`  – tiny rotating file logger (no dependencies, no telemetry)
 
+pub mod audio;
 pub mod clip;
 pub mod config;
 pub mod edid;
@@ -19,5 +20,5 @@ pub mod net;
 pub mod proto;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 pub const DEFAULT_PORT: u16 = 24810;

@@ -7,6 +7,8 @@ fn main() {
 }
 
 #[cfg(windows)]
+mod audio;
+#[cfg(windows)]
 mod autostart;
 #[cfg(windows)]
 mod ddc;
