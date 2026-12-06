@@ -24,9 +24,14 @@ pub fn generate_key() -> String {
     base64::engine::general_purpose::STANDARD.encode(k)
 }
 
+/// Accept keys pasted with quotes (incl. macOS "smart" quotes) or spaces.
+pub fn clean_key(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')).collect()
+}
+
 pub fn parse_key(s: &str) -> Result<[u8; 32], String> {
     let v = base64::engine::general_purpose::STANDARD
-        .decode(s.trim())
+        .decode(clean_key(s))
         .map_err(|e| format!("bad key: {e}"))?;
     v.try_into().map_err(|_| "key must be 32 bytes".to_string())
 }
@@ -200,6 +205,12 @@ mod tests {
         let echo = r.recv(Some(Duration::from_secs(2))).unwrap();
         assert_eq!(decode::<HostMsg>(&echo).unwrap(), HostMsg::Key { hid: 4, down: true, repeat: false });
         assert_eq!(t.join().unwrap(), 200_000);
+    }
+
+    #[test]
+    fn pasted_key_with_smart_quotes() {
+        let k = generate_key();
+        assert_eq!(parse_key(&format!("\u{2018}{k}\u{2018} ")).unwrap(), parse_key(&k).unwrap());
     }
 
     #[test]

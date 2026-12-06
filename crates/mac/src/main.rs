@@ -95,7 +95,7 @@ fn main() {
                 eprintln!("{e}");
                 std::process::exit(2);
             }
-            cfg.network.key = args[1].trim().to_string();
+            cfg.network.key = monkvm_core::net::clean_key(&args[1]);
             cfg.save(&cfg_path).expect("save");
             println!("ok");
             return;
