@@ -22,6 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 /// Windows we moved: hwnd -> (display key it came from, its normal rect there).
 static MOVED: Mutex<Option<HashMap<isize, (String, RECT)>>> = Mutex::new(None);
 static BUSY: Mutex<()> = Mutex::new(());
+const PRIMARY_ENABLED: bool = false;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -34,7 +35,10 @@ pub fn after_switch(shared: &Arc<Shared>) {
         // Let the monitors settle (the switch itself is ~60 ms).
         std::thread::sleep(Duration::from_millis(300));
         let cfg = sh.cfg.read().unwrap().clone();
-        if cfg.windows.primary_follows {
+        // Changing the Windows main display is switched off: on the real PC
+        // it left the layout half-applied (DISP_CHANGE_FAILED going back to
+        // the LG) and broke NVAPI switching.  Needs a SetDisplayConfig rework.
+        if cfg.windows.primary_follows && PRIMARY_ENABLED {
             if set_primary(&sh, &cfg.mac.primary) {
                 // Wait for Windows to apply the new layout, then re-read it.
                 std::thread::sleep(Duration::from_millis(700));

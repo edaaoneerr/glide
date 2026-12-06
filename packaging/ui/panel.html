@@ -162,6 +162,10 @@ html.opaque .panel { background: #f4f4f7; }
 .menu.show { display: block; }
 .menu button { display: flex; width: 100%; justify-content: space-between; padding: 7px 10px; color: var(--text); border-radius: 6px; font: 500 12.5px var(--font); background: none; border: 0; cursor: pointer; }
 .menu button:hover { background: var(--accent); color: #fff; }
+[hidden] { display: none !important; }
+.row.stack { flex-wrap: wrap; }
+.row.stack .seg { display: flex; width: 100%; margin-top: 8px; }
+.row.stack .seg button { flex: 1; }
 </style>
 </head>
 <body>
@@ -206,12 +210,12 @@ html.opaque .panel { background: #f4f4f7; }
 
     <div class="label">Ses</div>
     <div class="card">
-      <div class="row">
+      <div class="row stack">
         <div class="ico" style="background:#ff375f"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg></div>
         <div class="grow">Kulaklık sesi<small id="outsub"></small></div>
         <div class="seg" id="aout"><button data-v="win">Windows</button><button data-v="mac">İkisi</button><button data-v="maconly">Sadece Mac</button></div>
       </div>
-      <div class="row">
+      <div class="row stack">
         <div class="ico" style="background:#ff9f0a"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div>
         <div class="grow">Mikrofon<small id="micsub"></small></div>
         <div class="seg" id="amic"><button data-v="win">Windows</button><button data-v="mac">Mac</button></div>

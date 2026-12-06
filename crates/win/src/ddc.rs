@@ -95,6 +95,8 @@ type FnDispHandle = unsafe extern "C" fn(*const u8, *mut *mut c_void) -> i32;
 type FnGpusFromDisp = unsafe extern "C" fn(*mut c_void, *mut *mut c_void, *mut u32) -> i32;
 type FnOutputId = unsafe extern "C" fn(*mut c_void, *mut u32) -> i32;
 type FnI2c = unsafe extern "C" fn(*mut c_void, *mut NvI2cInfoV3) -> i32;
+type FnIdByName = unsafe extern "C" fn(*const u8, *mut u32) -> i32;
+type FnGpuOutFromId = unsafe extern "C" fn(u32, *mut *mut c_void, *mut u32) -> i32;
 
 struct Nv {
     disp_handle: FnDispHandle,
@@ -102,6 +104,8 @@ struct Nv {
     output_id: FnOutputId,
     i2c_write: FnI2c,
     i2c_read: FnI2c,
+    id_by_name: Option<FnIdByName>,
+    gpu_out_from_id: Option<FnGpuOutFromId>,
 }
 unsafe impl Send for Nv {}
 unsafe impl Sync for Nv {}
@@ -134,6 +138,9 @@ fn nv() -> Option<&'static Nv> {
             output_id: std::mem::transmute(get(0xD995_937E)?),
             i2c_write: std::mem::transmute(get(0xE812_EB07)?),
             i2c_read: std::mem::transmute(get(0x2FDE_12C5)?),
+            // NvAPI_DISP_GetDisplayIdByDisplayName / NvAPI_SYS_GetGpuAndOutputIdFromDisplayId
+            id_by_name: get(0xAE45_7190).map(|p| std::mem::transmute(p)),
+            gpu_out_from_id: get(0x112B_A1A5).map(|p| std::mem::transmute(p)),
         })
     })
     .as_ref()
@@ -155,10 +162,26 @@ unsafe fn nv_target(nv: &Nv, d: &WinDisplay) -> Result<(*mut c_void, u32), Strin
     }
     let mut out = 0u32;
     let s = (nv.output_id)(disp, &mut out);
-    if s != 0 {
-        return Err(format!("NvAPI_GetAssociatedDisplayOutputId = {s}"));
+    if s == 0 {
+        return Ok((gpus[0], out));
     }
-    Ok((gpus[0], out))
+    // Some driver/topology states refuse the old call; the display-id route
+    // gives the same GPU + output mask.
+    if let (Some(by_name), Some(from_id)) = (nv.id_by_name, nv.gpu_out_from_id) {
+        let mut id = 0u32;
+        let s2 = by_name(name.as_ptr(), &mut id);
+        if s2 == 0 {
+            let mut gpu = std::ptr::null_mut();
+            let mut o = 0u32;
+            let s3 = from_id(id, &mut gpu, &mut o);
+            if s3 == 0 && !gpu.is_null() && o != 0 {
+                return Ok((gpu, o));
+            }
+            return Err(format!("NvAPI_GetAssociatedDisplayOutputId = {s}, GetGpuAndOutputIdFromDisplayId = {s3}"));
+        }
+        return Err(format!("NvAPI_GetAssociatedDisplayOutputId = {s}, GetDisplayIdByDisplayName = {s2}"));
+    }
+    Err(format!("NvAPI_GetAssociatedDisplayOutputId = {s}"))
 }
 
 fn i2c_info(mask: u32, reg: *mut u8, data: *mut u8, len: u32) -> NvI2cInfoV3 {
