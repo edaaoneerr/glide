@@ -1,0 +1,11 @@
+[package]
+name = "monkvm-mac"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "monkvm-mac"
+path = "src/main.rs"
+
+[dependencies]
+monkvm-core = { path = "../core" }

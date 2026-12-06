@@ -1,0 +1,56 @@
+name: build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  core-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p monkvm-core
+      - name: Type-check Windows and macOS code
+        run: |
+          rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin
+          cargo check -p monkvm-win --target x86_64-pc-windows-gnu
+          cargo check -p monkvm-mac --target aarch64-apple-darwin
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p monkvm-core -p monkvm-win
+      - run: cargo build --release -p monkvm-win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monkvm-windows
+          path: target/release/monkvm.exe
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: cargo test -p monkvm-core
+      - run: |
+          cargo build --release -p monkvm-mac --target aarch64-apple-darwin
+          cargo build --release -p monkvm-mac --target x86_64-apple-darwin
+      - name: Universal .app bundle (ad-hoc signed)
+        run: |
+          APP=dist/monkvm.app
+          mkdir -p $APP/Contents/MacOS
+          cp packaging/macos/Info.plist $APP/Contents/Info.plist
+          lipo -create -output $APP/Contents/MacOS/monkvm-mac \
+            target/aarch64-apple-darwin/release/monkvm-mac \
+            target/x86_64-apple-darwin/release/monkvm-mac
+          codesign --force --deep --sign - $APP
+          cd dist && ditto -c -k --keepParent monkvm.app monkvm-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monkvm-macos
+          path: dist/monkvm-mac.zip

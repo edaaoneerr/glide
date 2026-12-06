@@ -1,0 +1,12 @@
+[package]
+name = "monkvm-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+postcard = { version = "1", features = ["use-std"] }
+snow = { version = "0.9", default-features = false, features = ["default-resolver"] }
+base64 = "0.22"
+getrandom = "0.2"

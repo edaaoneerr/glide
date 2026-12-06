@@ -1,0 +1,225 @@
+//! Connection to the Windows host and message dispatch.
+
+use crate::clipboard;
+use crate::displays;
+use crate::ffi::*;
+use crate::inject::Injector;
+use monkvm_core::config::Config;
+use monkvm_core::layout::Rect;
+use monkvm_core::net::{self, Writer};
+use monkvm_core::proto::{self, AgentMsg, HostMsg};
+use monkvm_core::{info, warn};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+#[derive(Default, Clone)]
+pub struct Status {
+    pub connected: bool,
+    pub control_here: bool,
+    pub hotkeys: Vec<(String, u8, u16)>,
+    pub error: Option<String>,
+    pub host_status: String,
+}
+
+pub struct Agent {
+    pub cfg: Config,
+    pub cfg_path: PathBuf,
+    pub dir: PathBuf,
+    pub inj: Mutex<Injector>,
+    pub writer: Mutex<Option<Writer>>,
+    pub status: Mutex<Status>,
+    /// (visible, hidden) display rects for the confine tap.
+    pub confine: Mutex<(Vec<Rect>, Vec<Rect>)>,
+    pub clip_seen: AtomicU64,
+    pub clip_echo: Mutex<Option<String>>,
+    pub quitting: AtomicBool,
+}
+
+static AGENT: OnceLock<Arc<Agent>> = OnceLock::new();
+
+pub fn get() -> &'static Arc<Agent> {
+    AGENT.get().expect("agent")
+}
+
+pub fn send(m: AgentMsg) {
+    let a = get();
+    let mut w = a.writer.lock().unwrap();
+    if let Some(wr) = w.as_mut() {
+        if let Err(e) = wr.send_msg(&m) {
+            warn!("send: {e}");
+            wr.shutdown();
+            *w = None;
+        }
+    }
+}
+
+pub fn init(cfg: Config, cfg_path: PathBuf, dir: PathBuf) -> Arc<Agent> {
+    let inj = Injector::new(cfg.mac.clone(), &cfg.input, Box::new(send));
+    let a = Arc::new(Agent {
+        cfg,
+        cfg_path,
+        dir,
+        inj: Mutex::new(inj),
+        writer: Mutex::new(None),
+        status: Mutex::new(Status::default()),
+        confine: Mutex::new((Vec::new(), Vec::new())),
+        clip_seen: AtomicU64::new(clipboard::change_count()),
+        clip_echo: Mutex::new(None),
+        quitting: AtomicBool::new(false),
+    });
+    let _ = AGENT.set(a.clone());
+    refresh_displays(false);
+    a
+}
+
+/// Re-read displays (on start and on every display reconfiguration).
+pub fn refresh_displays(send_now: bool) {
+    let a = get();
+    let ds: Vec<_> = displays::enumerate().into_iter().map(|d| d.os).collect();
+    info!("displays: {}", ds.iter().map(|d| format!("{} {:?}", d.key, d.rect)).collect::<Vec<_>>().join(", "));
+    a.inj.lock().unwrap().displays = ds.clone();
+    update_confine();
+    if send_now {
+        send(AgentMsg::Displays { displays: ds });
+    }
+}
+
+fn update_confine() {
+    let a = get();
+    let inj = a.inj.lock().unwrap();
+    *a.confine.lock().unwrap() = (inj.visible_rects(), inj.hidden_rects());
+}
+
+fn set_status(f: impl FnOnce(&mut Status)) {
+    f(&mut get().status.lock().unwrap());
+    crate::ui::refresh_title();
+}
+
+pub fn run() {
+    let a = get();
+    unsafe {
+        pthread_set_qos_class_self_np(0x21, 0); // QOS_CLASS_USER_INTERACTIVE
+    }
+    let key = match net::parse_key(&a.cfg.network.key) {
+        Ok(k) => k,
+        Err(_) => {
+            set_status(|s| s.error = Some("Eşleştirme anahtarı yok: ayar dosyasına Windows'taki anahtarı yaz".into()));
+            warn!("no key configured");
+            return;
+        }
+    };
+    let hb = a.cfg.network.heartbeat_ms.clamp(100, 5000);
+    let mut backoff = Duration::from_millis(250);
+    let host = a.cfg.network.host.clone();
+    loop {
+        if a.quitting.load(Ordering::Relaxed) {
+            return;
+        }
+        match session(&host, &key, hb) {
+            Ok(()) => backoff = Duration::from_millis(250),
+            Err(e) => {
+                set_status(|s| {
+                    s.connected = false;
+                    s.control_here = false;
+                    s.error = Some(format!("Bağlantı: {e}"));
+                });
+            }
+        }
+        // Safety: whatever happened, nothing stays pressed on the Mac.
+        {
+            let mut inj = a.inj.lock().unwrap();
+            inj.release_all();
+            inj.active = false;
+        }
+        *a.writer.lock().unwrap() = None;
+        std::thread::sleep(backoff);
+        backoff = (backoff * 2).min(Duration::from_secs(3));
+    }
+}
+
+fn session(host: &str, key: &[u8; 32], hb: u64) -> Result<(), String> {
+    let a = get();
+    let addr = host.to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("adres yok")?;
+    let s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| e.to_string())?;
+    let (mut reader, mut writer) = net::connect(s, key).map_err(|e| e.to_string())?;
+    let name = std::process::Command::new("scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| "Mac".into());
+    writer
+        .send_msg(&AgentMsg::Hello { version: monkvm_core::PROTOCOL_VERSION, name })
+        .map_err(|e| e.to_string())?;
+    let ds = a.inj.lock().unwrap().displays.clone();
+    writer.send_msg(&AgentMsg::Displays { displays: ds }).map_err(|e| e.to_string())?;
+    if !crate::ui::accessibility_ok(false) {
+        let _ = writer.send_msg(&AgentMsg::PermissionMissing { what: "Erişilebilirlik (Accessibility)".into() });
+    }
+    *a.writer.lock().unwrap() = Some(writer);
+    info!("connected to {host}");
+    set_status(|s| {
+        s.connected = true;
+        s.error = None;
+    });
+    loop {
+        let b = reader.recv(Some(Duration::from_millis(hb * 4))).map_err(|e| {
+            warn!("connection lost: {e}");
+            e.to_string()
+        })?;
+        let m: HostMsg = proto::decode(&b)?;
+        handle(m);
+    }
+}
+
+fn handle(m: HostMsg) {
+    let a = get();
+    match m {
+        HostMsg::Move { dx, dy } => a.inj.lock().unwrap().mov(dx, dy),
+        HostMsg::Key { hid, down, repeat } => a.inj.lock().unwrap().key(hid, down, repeat),
+        HostMsg::Button { button, down } => a.inj.lock().unwrap().button(button, down),
+        HostMsg::Wheel { dx, dy } => a.inj.lock().unwrap().wheel(dx, dy),
+        HostMsg::Warp { x, y } => a.inj.lock().unwrap().warp(x, y),
+        HostMsg::Enter { x, y } => {
+            a.inj.lock().unwrap().enter(x, y);
+            set_status(|s| s.control_here = true);
+        }
+        HostMsg::Leave => {
+            a.inj.lock().unwrap().leave();
+            set_status(|s| s.control_here = false);
+            // Leaving the Mac: hand our clipboard to Windows if it changed.
+            let cc = clipboard::change_count();
+            if a.clip_seen.swap(cc, Ordering::Relaxed) != cc {
+                if let Some(t) = clipboard::get() {
+                    if a.clip_echo.lock().unwrap().as_deref() != Some(t.as_str()) {
+                        send(AgentMsg::Clipboard { text: t });
+                    }
+                }
+            }
+        }
+        HostMsg::Visible { keys, park } => {
+            {
+                let mut inj = a.inj.lock().unwrap();
+                inj.visible = keys;
+                inj.park = park;
+            }
+            update_confine();
+        }
+        HostMsg::Clipboard { text } => {
+            clipboard::set(&text);
+            *a.clip_echo.lock().unwrap() = Some(text);
+            a.clip_seen.store(clipboard::change_count(), Ordering::Relaxed);
+        }
+        HostMsg::Ping { seq } => send(AgentMsg::Pong { seq }),
+        HostMsg::Pong { .. } | HostMsg::Welcome { .. } => {}
+        HostMsg::Hotkeys { list } => {
+            set_status(|s| s.hotkeys = list.clone());
+            on_main(Box::new(move || crate::ui::register_hotkeys(&list)));
+        }
+        HostMsg::Status { text } => set_status(|s| s.host_status = text),
+        HostMsg::DiagRequest => send(AgentMsg::Diag { text: crate::diag() }),
+    }
+}

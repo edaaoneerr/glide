@@ -1,0 +1,80 @@
+//! Messages between the Windows host and the macOS agent.
+//! Serialized with postcard (compact, ~5-15 bytes per input event) and sent
+//! inside encrypted Noise frames.
+
+use crate::layout::{Dir, OsDisplay};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum HostMsg {
+    Welcome { version: u32 },
+    /// Displays (by key) the Mac cursor may use; everything else shows Windows.
+    /// `park` = where to hide the Mac cursor while Windows has control.
+    Visible { keys: Vec<String>, park: Option<(f64, f64)> },
+    /// Mac takes control; cursor appears at (x, y) in Mac global coordinates.
+    Enter { x: f64, y: f64 },
+    /// Windows takes control back: release everything, hide cursor.
+    Leave,
+    /// Relative mouse motion, already scaled to Mac points.
+    Move { dx: f32, dy: f32 },
+    /// Absolute warp inside the Mac (physical arrangement differs from macOS').
+    Warp { x: f64, y: f64 },
+    /// 1 left, 2 right, 3 middle, 4 back, 5 forward
+    Button { button: u8, down: bool },
+    /// Wheel in notches (120 = one notch on Windows); y positive = away from user.
+    Wheel { dx: i32, dy: i32 },
+    /// HID usage (see keymap), physical position.  `repeat` = typematic repeat.
+    Key { hid: u16, down: bool, repeat: bool },
+    Clipboard { text: String },
+    Ping { seq: u32 },
+    Pong { seq: u32 },
+    /// Request a diagnostics snapshot (agent replies with Diag).
+    DiagRequest,
+    /// Hotkeys, so they also work from a keyboard attached to the Mac
+    /// (MacBook keyboard).  (label, MOD_* bits, HID usage); index = position.
+    Hotkeys { list: Vec<(String, u8, u16)> },
+    /// Status line for the Mac menu bar.
+    Status { text: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum AgentMsg {
+    Hello { version: u32, name: String },
+    Displays { displays: Vec<OsDisplay> },
+    /// Cursor pushed past the edge of the visible area at (x, y) on `display`.
+    Edge { display: String, x: f64, y: f64, dir: Dir },
+    Clipboard { text: String },
+    /// A hotkey pressed on a keyboard attached to the Mac (MacBook keyboard).
+    Hotkey { index: u32 },
+    Ping { seq: u32 },
+    Pong { seq: u32 },
+    Diag { text: String },
+    /// The Mac cursor moved to another display (sent only on change).
+    Cursor { display: String, x: f64, y: f64 },
+    /// Accessibility permission missing: input cannot be injected.
+    PermissionMissing { what: String },
+}
+
+pub fn encode<T: Serialize>(m: &T) -> Vec<u8> {
+    postcard::to_stdvec(m).expect("serialize")
+}
+
+pub fn decode<'a, T: Deserialize<'a>>(b: &'a [u8]) -> Result<T, String> {
+    postcard::from_bytes(b).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn small_and_roundtrip() {
+        let m = HostMsg::Move { dx: 3.0, dy: -1.5 };
+        let b = encode(&m);
+        assert!(b.len() <= 9, "{}", b.len());
+        assert_eq!(decode::<HostMsg>(&b).unwrap(), m);
+        let k = HostMsg::Key { hid: 0x3A, down: true, repeat: false };
+        assert!(encode(&k).len() <= 5);
+        let e = AgentMsg::Edge { display: "GSM5CEC".into(), x: 0.0, y: 1.0, dir: Dir::Left };
+        assert_eq!(decode::<AgentMsg>(&encode(&e)).unwrap(), e);
+    }
+}

@@ -1,0 +1,271 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+//! monkvm for Windows (the host: keyboard and mouse are attached here).
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("monkvm-win only runs on Windows");
+}
+
+#[cfg(windows)]
+mod autostart;
+#[cfg(windows)]
+mod ddc;
+#[cfg(windows)]
+mod diag;
+#[cfg(windows)]
+mod displays;
+#[cfg(windows)]
+mod editor;
+#[cfg(windows)]
+mod hub;
+#[cfg(windows)]
+mod input;
+#[cfg(windows)]
+mod net_host;
+#[cfg(windows)]
+mod shared;
+#[cfg(windows)]
+mod tray;
+
+#[cfg(windows)]
+pub use app::{quit, reload_config, save_state};
+
+#[cfg(windows)]
+mod app {
+    use crate::shared::*;
+    use monkvm_core::config::{config_dir, Config};
+    use monkvm_core::layout::{Computer, World};
+    use monkvm_core::{error, info, warn};
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
+    use std::sync::{mpsc, Arc, Mutex, RwLock};
+    use std::time::Instant;
+
+    fn attach_console() {
+        unsafe {
+            windows_sys::Win32::System::Console::AttachConsole(u32::MAX);
+        }
+    }
+
+    fn state_path(dir: &std::path::Path) -> std::path::PathBuf {
+        dir.join("state.toml")
+    }
+
+    pub fn save_state(sh: &Shared) {
+        let w = sh.world.lock().unwrap();
+        let mut m = BTreeMap::new();
+        for (i, mon) in w.monitors.iter().enumerate() {
+            if let Some(c) = w.sources[i] {
+                m.insert(mon.name.clone(), if c == Computer::Mac { "mac" } else { "win" }.to_string());
+            }
+        }
+        drop(w);
+        let _ = std::fs::write(state_path(&sh.dir), toml::to_string(&m).unwrap_or_default());
+    }
+
+    fn load_state(dir: &std::path::Path, w: &mut World) {
+        let Ok(s) = std::fs::read_to_string(state_path(dir)) else { return };
+        let Ok(m) = toml::from_str::<BTreeMap<String, String>>(&s) else { return };
+        for (name, src) in m {
+            if let (Some(i), Some(c)) = (w.monitor_index(&name), Computer::parse(&src)) {
+                if w.monitors[i].fixed.is_none() {
+                    w.sources[i] = Some(c);
+                }
+            }
+        }
+    }
+
+    pub fn reload_config(sh: &Arc<Shared>) {
+        match Config::load(&sh.cfg_path) {
+            Ok(c) => {
+                let (b, errs) = c.bindings();
+                for e in &errs {
+                    error!("config: {e}");
+                }
+                {
+                    let mut w = sh.world.lock().unwrap();
+                    let old: Vec<_> = w.monitors.iter().map(|m| m.name.clone()).zip(w.sources.clone()).collect();
+                    let mut nw = World::new(c.monitors());
+                    nw.displays = w.displays.clone();
+                    nw.mac_connected = w.mac_connected;
+                    for (n, s) in old {
+                        if let Some(i) = nw.monitor_index(&n) {
+                            if nw.monitors[i].fixed.is_none() {
+                                nw.sources[i] = s;
+                            }
+                        }
+                    }
+                    *w = nw;
+                }
+                *sh.bindings.write().unwrap() = b;
+                *sh.cfg.write().unwrap() = c;
+                sh.set_error(errs.first().cloned());
+                info!("config reloaded");
+                crate::hub::send_visible(sh);
+                crate::hub::send_hotkeys(sh);
+                sh.input(InputCmd::Refresh);
+            }
+            Err(e) => {
+                error!("config reload failed: {e}");
+                sh.set_error(Some(format!("Ayar hatası: {e}")));
+            }
+        }
+    }
+
+    pub fn quit(sh: &Arc<Shared>) {
+        info!("quit");
+        sh.quitting.store(true, Ordering::Relaxed);
+        sh.input(InputCmd::Quit);
+        sh.event(Event::Quit);
+        let h = sh.tray_hwnd.load(Ordering::Acquire);
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h as _, windows_sys::Win32::UI::WindowsAndMessaging::WM_CLOSE, 0, 0);
+        }
+    }
+
+    fn usage() -> &'static str {
+        "monkvm [seçenek]\n\
+         (seçeneksiz)              tepside çalıştır\n\
+         --diag                    ekran/DDC teşhis raporu yazdır\n\
+         --switch <monitör> <win|mac>   tek bir monitörün girişini değiştir (test)\n\
+         --print-key               Mac için eşleştirme anahtarını yazdır\n\
+         --install-task            yönetici olarak: oturum açılışında yüksek yetkiyle başlat\n\
+         --uninstall-task\n\
+         --version\n"
+    }
+
+    pub fn main() {
+        unsafe {
+            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+                windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            );
+        }
+        let dir = config_dir();
+        let cfg_path = dir.join("config.toml");
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if !args.is_empty() {
+            attach_console();
+        }
+        let cfg = match Config::load_or_create(&cfg_path, true) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("config: {e}");
+                std::process::exit(2);
+            }
+        };
+        match args.first().map(|s| s.as_str()) {
+            None => {}
+            Some("--version") => {
+                println!("monkvm {}", monkvm_core::VERSION);
+                return;
+            }
+            Some("--diag") => {
+                println!("{}", crate::diag::hardware_report(&cfg));
+                return;
+            }
+            Some("--print-key") => {
+                println!("{}", cfg.network.key);
+                return;
+            }
+            Some("--switch") if args.len() == 3 => {
+                monkvm_core::logger::init(dir.clone());
+                let to = Computer::parse(&args[2]).expect("win|mac");
+                let Some(m) = cfg.monitors.iter().find(|m| m.name.eq_ignore_ascii_case(&args[1])) else {
+                    eprintln!("monitör yok: {}", args[1]);
+                    std::process::exit(2);
+                };
+                let ds = crate::displays::enumerate();
+                let Some(d) = ds.iter().find(|d| monkvm_core::edid::key_matches(&m.id, &d.os.key)) else {
+                    eprintln!("{} ({}) Windows'ta bulunamadı", m.name, m.id);
+                    std::process::exit(1);
+                };
+                let methods: Vec<_> = m.switches.iter().filter(|s| Computer::parse(&s.to) == Some(to)).collect();
+                let t = Instant::now();
+                match crate::ddc::switch(d, &methods) {
+                    Ok(how) => println!("{} -> {} OK ({how}, {} ms)", m.name, to.name(), t.elapsed().as_millis()),
+                    Err(e) => {
+                        eprintln!("HATA: {e}");
+                        std::process::exit(1);
+                    }
+                }
+                return;
+            }
+            Some("--install-task") => {
+                match crate::autostart::install_task() {
+                    Ok(()) => println!("ok"),
+                    Err(e) => eprintln!("{e}"),
+                }
+                return;
+            }
+            Some("--uninstall-task") => {
+                match crate::autostart::uninstall_task() {
+                    Ok(()) => println!("ok"),
+                    Err(e) => eprintln!("{e}"),
+                }
+                return;
+            }
+            Some(_) => {
+                print!("{}", usage());
+                return;
+            }
+        }
+
+        // Single instance.
+        unsafe {
+            let name: Vec<u16> = "Local\\monkvm-single-instance\0".encode_utf16().collect();
+            windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 1, name.as_ptr());
+            if windows_sys::Win32::Foundation::GetLastError() == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS {
+                return;
+            }
+        }
+        monkvm_core::logger::init(dir.clone());
+        info!("monkvm {} starting, config {}", monkvm_core::VERSION, cfg_path.display());
+        let (bindings, errs) = cfg.bindings();
+        for e in &errs {
+            warn!("config: {e}");
+        }
+        let mut world = World::new(cfg.monitors());
+        load_state(&dir, &mut world);
+        let (tx, rx) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            cfg_path,
+            dir,
+            cfg: RwLock::new(cfg),
+            bindings: RwLock::new(bindings),
+            world: Mutex::new(world),
+            win_displays: Mutex::new(Vec::new()),
+            control: AtomicU8::new(0),
+            out: Mutex::new(None),
+            peer: Mutex::new(None),
+            hub: Mutex::new(tx),
+            input_hwnd: AtomicIsize::new(0),
+            tray_hwnd: AtomicIsize::new(0),
+            mac_cursor: Mutex::new(None),
+            last_error: Mutex::new(errs.first().cloned()),
+            clipboard_echo: Mutex::new(None),
+            stats: Stats::default(),
+            started: Instant::now(),
+            quitting: AtomicBool::new(false),
+        });
+
+        let s = shared.clone();
+        let input = std::thread::Builder::new().name("input".into()).spawn(move || crate::input::run(s)).unwrap();
+        while shared.input_hwnd.load(Ordering::Acquire) == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let s = shared.clone();
+        std::thread::Builder::new().name("hub".into()).spawn(move || crate::hub::run(s, rx)).unwrap();
+        let s = shared.clone();
+        std::thread::Builder::new().name("net".into()).spawn(move || crate::net_host::run(s)).unwrap();
+
+        crate::tray::run(shared.clone()); // returns on quit
+        quit(&shared);
+        let _ = input.join();
+        info!("bye");
+    }
+}
+
+#[cfg(windows)]
+fn main() {
+    app::main()
+}

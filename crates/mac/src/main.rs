@@ -1,0 +1,123 @@
+//! monkvm for macOS (the agent: receives keyboard/mouse from Windows).
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    eprintln!("monkvm-mac only runs on macOS");
+}
+
+#[cfg(target_os = "macos")]
+mod agent;
+#[cfg(target_os = "macos")]
+mod clipboard;
+#[cfg(target_os = "macos")]
+mod displays;
+#[cfg(target_os = "macos")]
+#[macro_use]
+mod ffi;
+#[cfg(target_os = "macos")]
+mod inject;
+#[cfg(target_os = "macos")]
+mod ui;
+
+#[cfg(target_os = "macos")]
+fn plist_path() -> std::path::PathBuf {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    home.join("Library/LaunchAgents/com.monkvm.agent.plist")
+}
+
+#[cfg(target_os = "macos")]
+pub fn login_item_enabled() -> bool {
+    plist_path().exists()
+}
+
+#[cfg(target_os = "macos")]
+pub fn set_login_item(on: bool) -> Result<(), String> {
+    let p = plist_path();
+    if !on {
+        return std::fs::remove_file(&p).map_err(|e| e.to_string());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.monkvm.agent</string>
+<key>ProgramArguments</key><array><string>{}</string></array>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+<key>ProcessType</key><string>Interactive</string>
+</dict></plist>
+"#,
+        exe.display()
+    );
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&p, plist).map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "macos")]
+pub fn diag() -> String {
+    use std::fmt::Write;
+    let mut s = format!("monkvm-mac {}\n", monkvm_core::VERSION);
+    let _ = writeln!(s, "accessibility: {}", ui::accessibility_ok(false));
+    let _ = writeln!(s, "post-event access: {}", unsafe { ffi::CGPreflightPostEventAccess() });
+    for d in displays::enumerate() {
+        let _ = writeln!(s, "display {} id {} {:?} scale {} builtin {}", d.os.key, d.id, d.os.rect, d.os.scale, d.os.builtin);
+    }
+    s
+}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    use monkvm_core::config::{config_dir, Config};
+    let dir = config_dir();
+    let cfg_path = dir.join("config.toml");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut cfg = match Config::load_or_create(&cfg_path, false) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("config: {e}");
+            std::process::exit(2);
+        }
+    };
+    match args.first().map(|s| s.as_str()) {
+        Some("--version") => {
+            println!("monkvm-mac {}", monkvm_core::VERSION);
+            return;
+        }
+        Some("--diag") => {
+            print!("{}", diag());
+            return;
+        }
+        Some("--set-key") if args.len() == 2 => {
+            if let Err(e) = monkvm_core::net::parse_key(&args[1]) {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+            cfg.network.key = args[1].trim().to_string();
+            cfg.save(&cfg_path).expect("save");
+            println!("ok");
+            return;
+        }
+        Some("--set-host") if args.len() == 2 => {
+            cfg.network.host = args[1].trim().to_string();
+            cfg.save(&cfg_path).expect("save");
+            println!("ok");
+            return;
+        }
+        Some(a) if !a.starts_with("-psn") => {
+            println!("monkvm-mac [--diag | --set-key <anahtar> | --set-host <ip:port> | --version]");
+            return;
+        }
+        _ => {}
+    }
+    monkvm_core::logger::init(dir.clone());
+    monkvm_core::info!("monkvm-mac {} starting, config {}", monkvm_core::VERSION, cfg_path.display());
+    if !ui::accessibility_ok(true) {
+        monkvm_core::warn!("Accessibility permission missing; prompting");
+    }
+    agent::init(cfg, cfg_path, dir);
+    std::thread::Builder::new().name("net".into()).spawn(agent::run).unwrap();
+    ui::run_app();
+}

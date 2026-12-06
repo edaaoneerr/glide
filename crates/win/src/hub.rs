@@ -1,0 +1,378 @@
+//! The hub: executes hotkey actions, routes Mac edge events, keeps the
+//! connection healthy and the monitor model current.
+
+use crate::ddc;
+use crate::displays;
+use crate::shared::*;
+use monkvm_core::config::Action;
+use monkvm_core::layout::{Computer, Route, World};
+use monkvm_core::proto::{AgentMsg, HostMsg};
+use monkvm_core::{error, info, warn};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
+    let hb = Duration::from_millis(shared.cfg.read().unwrap().network.heartbeat_ms.clamp(100, 5000));
+    let mut ping_seq = 0u32;
+    let mut ping_sent: Option<(u32, Instant)> = None;
+    let mut last_seen = Instant::now();
+    let mut own_switch_at = Instant::now() - Duration::from_secs(60);
+    let mut display_change_at: Option<Instant> = None;
+    let poll = shared.cfg.read().unwrap().detect.poll_secs;
+    let mut last_poll = Instant::now();
+
+    refresh_win_displays(&shared);
+    // The monitors may have been switched while we were not running.
+    detect_sources(&shared, true);
+    loop {
+        let ev = match rx.recv_timeout(hb) {
+            Ok(e) => Some(e),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        match ev {
+            None => {}
+            Some(Event::Quit) => return,
+            Some(Event::Hotkey(i)) => {
+                let a = shared.bindings.read().unwrap().get(i).map(|b| b.action.clone());
+                if let Some(a) = a {
+                    execute(&shared, &a);
+                    own_switch_at = Instant::now();
+                }
+            }
+            Some(Event::Action(a)) => {
+                execute(&shared, &a);
+                own_switch_at = Instant::now();
+            }
+            Some(Event::ControlChanged(_)) => shared.tray_refresh(),
+            Some(Event::Connected { name, peer }) => {
+                info!("Mac '{name}' connected from {peer}");
+                *shared.peer.lock().unwrap() = Some(format!("{name} ({peer})"));
+                last_seen = Instant::now();
+                shared.world.lock().unwrap().mac_connected = true;
+                send_visible(&shared);
+                send_hotkeys(&shared);
+                shared.input(InputCmd::Refresh);
+                shared.set_error(None);
+            }
+            Some(Event::Disconnected { reason }) => {
+                warn!("Mac disconnected: {reason}");
+                *shared.peer.lock().unwrap() = None;
+                shared.world.lock().unwrap().mac_connected = false;
+                // Safety: keyboard and mouse always come back to Windows.
+                if shared.control() == Computer::Mac {
+                    shared.input(InputCmd::GoLocal { point: None });
+                }
+                shared.input(InputCmd::Refresh);
+                shared.tray_refresh();
+            }
+            Some(Event::Agent(m)) => {
+                last_seen = Instant::now();
+                on_agent(&shared, m, &mut ping_sent);
+            }
+            Some(Event::DisplaysChanged) => {
+                display_change_at = Some(Instant::now());
+            }
+            Some(Event::DetectSources) => detect_sources(&shared, true),
+            Some(Event::Suspending) => {
+                info!("system suspending: control -> Windows");
+                if shared.control() == Computer::Mac {
+                    shared.input(InputCmd::GoLocal { point: None });
+                }
+            }
+            Some(Event::Resumed) => {
+                info!("system resumed");
+                display_change_at = Some(Instant::now());
+                own_switch_at = Instant::now() - Duration::from_secs(60);
+            }
+            Some(Event::ReloadConfig) => crate::reload_config(&shared),
+            Some(Event::LocalClipboard(text)) => {
+                if shared.clipboard_echo.lock().unwrap().as_deref() != Some(text.as_str()) {
+                    shared.send(HostMsg::Clipboard { text });
+                }
+            }
+        }
+
+        // Debounced display re-enumeration (monitor input switch = hotplug).
+        if let Some(t) = display_change_at {
+            if t.elapsed() > Duration::from_millis(400) {
+                display_change_at = None;
+                refresh_win_displays(&shared);
+                if shared.cfg.read().unwrap().detect.on_display_change && own_switch_at.elapsed() > Duration::from_secs(3) {
+                    detect_sources(&shared, false);
+                }
+            }
+        }
+        if poll > 0 && last_poll.elapsed() >= Duration::from_secs(poll) && own_switch_at.elapsed() > Duration::from_secs(3) {
+            last_poll = Instant::now();
+            detect_sources(&shared, false);
+        }
+
+        // Heartbeat
+        if shared.connected() {
+            if ping_sent.map_or(true, |(_, t)| t.elapsed() >= hb) {
+                ping_seq = ping_seq.wrapping_add(1);
+                shared.send(HostMsg::Ping { seq: ping_seq });
+                ping_sent = Some((ping_seq, Instant::now()));
+            }
+            if last_seen.elapsed() > hb * 4 {
+                warn!("heartbeat lost ({} ms)", last_seen.elapsed().as_millis());
+                crate::net_host::drop_connection(&shared, "heartbeat timeout");
+                last_seen = Instant::now();
+            }
+        }
+    }
+}
+
+fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Instant)>) {
+    match m {
+        AgentMsg::Hello { .. } => {}
+        AgentMsg::Cursor { display, x, y } => {
+            *shared.mac_cursor.lock().unwrap() = Some((display, x, y));
+        }
+        AgentMsg::Displays { displays } => {
+            info!("Mac displays: {}", displays.iter().map(|d| format!("{} {:?}", d.key, d.rect)).collect::<Vec<_>>().join(", "));
+            shared.world.lock().unwrap().displays[Computer::Mac.idx()] = displays;
+            send_visible(shared);
+            shared.input(InputCmd::Refresh);
+            shared.tray_refresh();
+        }
+        AgentMsg::Edge { display, x, y, dir } => {
+            if shared.control() != Computer::Mac {
+                return;
+            }
+            *shared.mac_cursor.lock().unwrap() = Some((display.clone(), x, y));
+            let r = shared.world.lock().unwrap().route(Computer::Mac, &display, x, y, dir);
+            match r {
+                Route::Switch { to: Computer::Win, x, y, .. } => {
+                    shared.stats.edge_switches.fetch_add(1, Ordering::Relaxed);
+                    shared.input(InputCmd::GoLocal { point: Some((x as i32, y as i32)) });
+                }
+                Route::Warp { x, y } => {
+                    shared.send(HostMsg::Warp { x, y });
+                }
+                _ => {}
+            }
+        }
+        AgentMsg::Clipboard { text } => {
+            *shared.clipboard_echo.lock().unwrap() = Some(text.clone());
+            crate::tray::set_clipboard(&text);
+        }
+        AgentMsg::Hotkey { index } => {
+            shared.event(Event::Hotkey(index as usize));
+        }
+        AgentMsg::Ping { seq } => {
+            shared.send(HostMsg::Pong { seq });
+        }
+        AgentMsg::Pong { seq } => {
+            if let Some((s, t)) = *ping_sent {
+                if s == seq {
+                    shared.stats.last_rtt_us.store(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+                }
+            }
+        }
+        AgentMsg::Diag { text } => {
+            let p = shared.dir.join("diag-mac.txt");
+            let _ = std::fs::write(&p, text);
+            info!("Mac diagnostics written to {}", p.display());
+        }
+        AgentMsg::PermissionMissing { what } => {
+            error!("Mac: permission missing: {what}");
+            shared.set_error(Some(format!("Mac izni eksik: {what}")));
+        }
+    }
+}
+
+pub fn send_visible(shared: &Arc<Shared>) {
+    let w = shared.world.lock().unwrap();
+    let keys = w.visible_displays(Computer::Mac).iter().map(|d| d.key.clone()).collect();
+    let park = w.park_point(Computer::Mac);
+    drop(w);
+    shared.send(HostMsg::Visible { keys, park });
+}
+
+pub fn send_hotkeys(shared: &Arc<Shared>) {
+    use monkvm_core::hotkey::Trigger;
+    let list = shared
+        .bindings
+        .read()
+        .unwrap()
+        .iter()
+        .map(|b| match b.hotkey.trigger {
+            Trigger::Key(h) => (b.action.label.clone(), b.hotkey.mods, h),
+            Trigger::Mouse(_) => (b.action.label.clone(), b.hotkey.mods, 0),
+        })
+        .collect();
+    shared.send(HostMsg::Hotkeys { list });
+}
+
+pub fn refresh_win_displays(shared: &Arc<Shared>) {
+    let ds = displays::enumerate();
+    info!(
+        "Windows displays: {}",
+        ds.iter().map(|d| format!("{} {} {:?} winddc#{}", d.os.key, d.gdi_name, d.os.rect, d.winddc_index)).collect::<Vec<_>>().join(", ")
+    );
+    shared.world.lock().unwrap().displays[Computer::Win.idx()] = ds.iter().map(|d| d.os.clone()).collect();
+    // Keep the last known handle of monitors Windows dropped (needed to switch
+    // them back when the monitor hot-unplugs on input change).
+    let mut cache = shared.win_displays.lock().unwrap();
+    for d in ds {
+        cache.retain(|c| c.os.key != d.os.key);
+        cache.push(d);
+    }
+    drop(cache);
+    shared.input(InputCmd::Refresh);
+    shared.tray_refresh();
+}
+
+/// Current cursor as (monitor, relative x, relative y).
+fn cursor_monitor(shared: &Shared, w: &World) -> Option<(usize, f64, f64)> {
+    let (c, x, y) = match shared.control() {
+        Computer::Win => {
+            let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) };
+            (Computer::Win, p.x as f64, p.y as f64)
+        }
+        Computer::Mac => {
+            let mc = shared.mac_cursor.lock().unwrap().clone()?;
+            let d = w.displays[1].iter().find(|d| d.key == mc.0)?;
+            let (x, y) = if d.rect.contains(mc.1, mc.2) { (mc.1, mc.2) } else { d.rect.center() };
+            (Computer::Mac, x, y)
+        }
+    };
+    let d = w.display_at(c, x, y)?;
+    let m = w.monitor_of(c, &d.key)?;
+    Some((m, (x - d.rect.x) / d.rect.w, (y - d.rect.y) / d.rect.h))
+}
+
+pub fn execute(shared: &Arc<Shared>, a: &Action) {
+    let t0 = Instant::now();
+    let prev = shared.control();
+    let (changed, placement) = {
+        let mut w = shared.world.lock().unwrap();
+        let cur = cursor_monitor(shared, &w);
+        let changed = w.apply_sources(&a.sources);
+        let p = w.place(prev, cur, a.control);
+        (changed, p)
+    };
+    info!("action {}: sources {:?} -> control {:?} at {:?}", a.label, changed, placement.control, placement.point);
+
+    // 1. Monitors (slow, parallel, off this thread).
+    if !changed.is_empty() {
+        crate::save_state(shared);
+        switch_monitors(shared, changed);
+    }
+    // 2. Tell the Mac which of its displays are visible now.
+    send_visible(shared);
+    // 3. Keyboard/mouse.
+    match (prev, placement.control) {
+        (_, Computer::Mac) if !shared.connected() => {
+            shared.set_error(Some("Mac bağlı değil".into()));
+            shared.input(InputCmd::GoLocal { point: None });
+        }
+        (Computer::Win, Computer::Mac) => {
+            let (x, y) = placement.point.as_ref().map(|p| (p.1, p.2)).unwrap_or((100.0, 100.0));
+            *shared.mac_cursor.lock().unwrap() = placement.point.clone();
+            shared.input(InputCmd::GoRemote { x, y });
+        }
+        (Computer::Mac, Computer::Mac) => {
+            if let Some((k, x, y)) = placement.point {
+                *shared.mac_cursor.lock().unwrap() = Some((k, x, y));
+                shared.send(HostMsg::Warp { x, y });
+            }
+        }
+        (_, Computer::Win) => {
+            shared.input(InputCmd::GoLocal { point: placement.point.map(|p| (p.1 as i32, p.2 as i32)) });
+        }
+    }
+    info!("action {} dispatched in {} us", a.label, t0.elapsed().as_micros());
+    shared.tray_refresh();
+}
+
+fn switch_monitors(shared: &Arc<Shared>, changed: Vec<(usize, Computer)>) {
+    let cfg = shared.cfg.read().unwrap().clone();
+    let world_mons = shared.world.lock().unwrap().monitors.clone();
+    let mut handles = Vec::new();
+    for (mi, to) in changed {
+        let mon = world_mons[mi].clone();
+        let Some(mc) = cfg.monitors.iter().find(|m| m.name == mon.name).cloned() else { continue };
+        let disp = shared
+            .win_displays
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|d| monkvm_core::edid::key_matches(&mon.id, &d.os.key))
+            .cloned();
+        let sh = shared.clone();
+        handles.push(std::thread::spawn(move || {
+            let Some(d) = disp else {
+                error!("{}: monitor {} not found on Windows, cannot switch", mon.name, mon.id);
+                sh.set_error(Some(format!("{} Windows'ta bulunamadı", mon.name)));
+                return;
+            };
+            let methods: Vec<_> = mc.switches.iter().filter(|s| Computer::parse(&s.to) == Some(to)).collect();
+            let t = Instant::now();
+            match ddc::switch(&d, &methods) {
+                Ok(m) => info!("{} -> {} via {m} in {} ms", mon.name, to.name(), t.elapsed().as_millis()),
+                Err(e) => {
+                    error!("{} -> {} failed: {e}", mon.name, to.name());
+                    sh.set_error(Some(format!("{} geçişi başarısız", mon.name)));
+                }
+            }
+        }));
+    }
+    // Do not block the hub: a detached joiner just logs.
+    std::thread::spawn(move || {
+        for h in handles {
+            let _ = h.join();
+        }
+    });
+}
+
+/// Read monitor inputs over DDC (where configured) and update the model.
+pub fn detect_sources(shared: &Arc<Shared>, verbose: bool) {
+    let cfg = shared.cfg.read().unwrap().clone();
+    let mut changed = false;
+    for mc in &cfg.monitors {
+        let Some(r) = &mc.read else { continue };
+        let disp = shared.win_displays.lock().unwrap().iter().find(|d| monkvm_core::edid::key_matches(&mc.id, &d.os.key)).cloned();
+        let Some(d) = disp else { continue };
+        let got = ddc::read_source(&d, r);
+        if verbose {
+            info!("detect {}: {:?}", mc.name, got);
+        }
+        if let Some(c) = got {
+            let mut w = shared.world.lock().unwrap();
+            if let Some(i) = w.monitor_index(&mc.name) {
+                if w.sources[i] != Some(c) {
+                    info!("{} input changed externally -> {}", mc.name, c.name());
+                    w.sources[i] = Some(c);
+                    changed = true;
+                }
+            }
+        }
+    }
+    if changed {
+        crate::save_state(shared);
+        send_visible(shared);
+        // If the computer in control lost every visible monitor, move control.
+        let p = {
+            let w = shared.world.lock().unwrap();
+            let cur = cursor_monitor(shared, &w);
+            w.place(shared.control(), cur, monkvm_core::layout::ControlSpec::Keep)
+        };
+        let still = {
+            let w = shared.world.lock().unwrap();
+            (0..w.monitors.len()).any(|i| w.mon_visible_on(shared.control(), i))
+        };
+        if !still {
+            execute(shared, &Action { label: "auto".into(), sources: vec![], control: monkvm_core::layout::ControlSpec::Dynamic });
+        } else if p.point.is_some() && shared.control() == Computer::Win {
+            shared.input(InputCmd::GoLocal { point: p.point.map(|p| (p.1 as i32, p.2 as i32)) });
+        }
+        shared.input(InputCmd::Refresh);
+        shared.tray_refresh();
+    }
+}
