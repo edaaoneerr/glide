@@ -78,6 +78,11 @@ pub fn init(cfg: Config, cfg_path: PathBuf, dir: PathBuf) -> Arc<Agent> {
 /// Re-read displays (on start and on every display reconfiguration).
 pub fn refresh_displays(send_now: bool) {
     let a = get();
+    if displays::ensure_primary(&a.cfg.mac.primary) {
+        info!("made {} the main display again", a.cfg.mac.primary);
+        // The change triggers another reconfiguration callback which sends
+        // the new layout; enumerate now anyway for the current state.
+    }
     let ds: Vec<_> = displays::enumerate().into_iter().map(|d| d.os).collect();
     info!("displays: {}", ds.iter().map(|d| format!("{} {:?}", d.key, d.rect)).collect::<Vec<_>>().join(", "));
     a.inj.lock().unwrap().displays = ds.clone();

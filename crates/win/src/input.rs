@@ -83,6 +83,7 @@ struct State {
     block_fullscreen: bool,
     last_abs: Option<(i32, i32)>,
     prev_fg: HWND,
+    last_edge_log: Instant,
 }
 
 thread_local! {
@@ -181,6 +182,7 @@ pub fn run(shared: Arc<Shared>) {
                 block_fullscreen: cfg.input.block_edge_when_fullscreen,
                 last_abs: None,
                 prev_fg: null_mut(),
+                last_edge_log: Instant::now(),
             })
         });
         let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), hinst, 0);
@@ -281,6 +283,13 @@ fn refresh(s: &mut State) {
         .collect();
     s.mouse_bindings = b.iter().any(|b| matches!(b.hotkey.trigger, Trigger::Mouse(_)));
     drop(b);
+    info!(
+        "refresh: visible [{}] hidden [{}] exits={} remote={}",
+        s.disps.iter().filter(|d| d.visible).map(|d| d.key.as_str()).collect::<Vec<_>>().join(","),
+        s.disps.iter().filter(|d| !d.visible).map(|d| d.key.as_str()).collect::<Vec<_>>().join(","),
+        s.exits,
+        s.remote
+    );
     if !s.remote {
         apply_clip(s);
         // Escape hatch: if the cursor is now on a hidden display, bring it back.
@@ -345,8 +354,13 @@ fn apply_clip(s: &mut State) {
             Some(r) => {
                 // Respect a clip set by a game/app (it is inside our region anyway).
                 if cur_is_free || cur_is_ours || !rect_inside(&cur, &r) {
-                    ClipCursor(&r);
+                    let ok = ClipCursor(&r);
+                    if s.clip.map_or(true, |c| !rect_eq(&c, &r)) {
+                        info!("clip -> ({},{})-({},{}) ok={ok}", r.left, r.top, r.right, r.bottom);
+                    }
                     s.clip = Some(r);
+                } else {
+                    info!("clip kept (app clip {},{}-{},{})", cur.left, cur.top, cur.right, cur.bottom);
                 }
             }
             None => {
@@ -771,6 +785,7 @@ fn edge_check(s: &mut State, dx: i32, dy: i32) {
         // Something (an app, a game) removed our clip and the cursor wandered
         // onto a monitor that shows the Mac: bring it back and re-clip.
         unsafe { SetCursorPos(x, y) };
+        info!("cursor was on a hidden display at ({},{}) -> back to ({x},{y})", p.x, p.y);
         apply_clip(s);
         return;
     }
@@ -809,6 +824,10 @@ fn edge_check(s: &mut State, dx: i32, dy: i32) {
     }
     let key = d.key.clone();
     let route = s.shared.world.lock().unwrap().route(Computer::Win, &key, fx, fy, dir);
+    if route != Route::Wall || s.last_edge_log.elapsed() > Duration::from_secs(2) {
+        s.last_edge_log = Instant::now();
+        info!("edge {dir:?} at ({fx},{fy}) on {key} -> {route:?}");
+    }
     match route {
         Route::Wall => {}
         Route::Warp { x, y } => unsafe {

@@ -243,6 +243,41 @@ impl World {
         self.displays[c.idx()].iter().filter(|d| self.display_visible(c, d)).collect()
     }
 
+    /// Displays the Mac cursor may use: configured monitors that show the
+    /// Mac.  Displays that are not in the physical layout (e.g. the MacBook
+    /// panel before it is placed) are excluded so the cursor cannot wander
+    /// onto a screen the layout knows nothing about; if nothing configured is
+    /// visible, all displays are allowed (control via F12 with no Mac monitor).
+    pub fn cursor_displays(&self, c: Computer) -> Vec<&OsDisplay> {
+        let v: Vec<&OsDisplay> = self.displays[c.idx()]
+            .iter()
+            .filter(|d| self.monitors.iter().position(|m| Self::mon_matches(m, d)).map_or(false, |i| self.sources[i] == Some(c)))
+            .collect();
+        v
+    }
+
+    /// Learn per-input EDID variants: a display on computer `c` that matches
+    /// no monitor but is a near match (same maker, product ±3) of exactly one
+    /// monitor becomes an alias of it.  Returns (monitor index, new id string).
+    pub fn learn_aliases(&mut self, c: Computer) -> Vec<(usize, String)> {
+        let mut out = Vec::new();
+        let keys: Vec<String> = self.displays[c.idx()].iter().map(|d| d.key.clone()).collect();
+        for key in keys {
+            if self.monitors.iter().any(|m| key_matches(&m.id, &key)) {
+                continue;
+            }
+            let cands: Vec<usize> =
+                (0..self.monitors.len()).filter(|&i| crate::edid::near_match(&self.monitors[i].id, &key)).collect();
+            if let [i] = cands[..] {
+                let base = key.split('#').next().unwrap_or(&key).to_string();
+                let id = format!("{}|{}", self.monitors[i].id, base);
+                self.monitors[i].id = id.clone();
+                out.push((i, id));
+            }
+        }
+        out
+    }
+
     pub fn hidden_displays(&self, c: Computer) -> Vec<&OsDisplay> {
         self.displays[c.idx()].iter().filter(|d| !self.display_visible(c, d)).collect()
     }
@@ -671,6 +706,38 @@ mod tests {
         set(&mut w, Computer::Mac, Computer::Win);
         let p = w.place(Computer::Win, Some((LG, 0.5, 0.5)), ControlSpec::Keep);
         assert_eq!(p, Placement { control: Computer::Win, point: Some(("AUS2723".into(), -1280.0, 720.0)) });
+    }
+
+    #[test]
+    fn mac_sees_other_product_codes() {
+        // Real data from the user's Mac: LG = GSM5CEB, ASUS = AUS2722 on the Mac inputs.
+        let mut w = world();
+        w.displays[1] = vec![
+            OsDisplay { key: "GSM5CEB#634208".into(), name: "LG".into(), rect: Rect::new(0.0, 0.0, 2560.0, 1440.0), scale: 1.0, builtin: false },
+            OsDisplay { key: "APPA05C#4251086178".into(), name: "Built-in".into(), rect: Rect::new(-1512.0, 0.0, 1512.0, 982.0), scale: 2.0, builtin: true },
+            OsDisplay { key: "AUS2722#16843009".into(), name: "ASUS".into(), rect: Rect::new(-4072.0, 123.0, 2560.0, 1440.0), scale: 1.0, builtin: false },
+        ];
+        set(&mut w, Computer::Mac, Computer::Win);
+        // Before learning: the Mac LG is unknown -> wall (the reported bug)
+        assert_eq!(w.route(Computer::Win, "AUS2723", -1.0, 360.0, Dir::Right), Route::Wall);
+        let learned = w.learn_aliases(Computer::Mac);
+        assert_eq!(learned.len(), 2);
+        assert_eq!(w.monitors[LG].id, "GSM5CEC|GSM5CEB");
+        assert_eq!(w.monitors[ASUS].id, "AUS2723|AUS2722");
+        let r = w.route(Computer::Win, "AUS2723", -1.0, 360.0, Dir::Right);
+        assert_eq!(r, Route::Switch { to: Computer::Mac, display: "GSM5CEB#634208".into(), x: 0.0, y: 360.0 });
+        // Cursor on the Mac may only use the LG, never the MacBook panel (not in the layout)
+        let keys: Vec<_> = w.cursor_displays(Computer::Mac).iter().map(|d| d.key.clone()).collect();
+        assert_eq!(keys, vec!["GSM5CEB#634208".to_string()]);
+        // Mac LG left edge -> Windows ASUS right edge (even though macOS has the MacBook panel there)
+        let r = w.route(Computer::Mac, "GSM5CEB#634208", 0.0, 720.0, Dir::Left);
+        assert_eq!(r, Route::Switch { to: Computer::Win, display: "AUS2723".into(), x: -1.0, y: 720.0 });
+        // F4 layout
+        set(&mut w, Computer::Win, Computer::Mac);
+        let r = w.route(Computer::Win, "GSM5CEC", 0.0, 720.0, Dir::Left);
+        assert_eq!(r, Route::Switch { to: Computer::Mac, display: "AUS2722#16843009".into(), x: -1513.0, y: 843.0 });
+        // learning is idempotent
+        assert!(w.learn_aliases(Computer::Mac).is_empty());
     }
 
     #[test]

@@ -12,10 +12,19 @@ const MAX: u64 = 2 * 1024 * 1024;
 
 pub fn init(dir: PathBuf) {
     let _ = std::fs::create_dir_all(&dir);
-    let p = dir.join("log.txt");
-    if let Ok(f) = OpenOptions::new().create(true).append(true).open(&p) {
-        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-        *LOG.lock().unwrap() = Some((p, f, len));
+    // If log.txt cannot be opened (locked, or created by another account with
+    // different permissions) fall back to a per-process file instead of
+    // silently logging nothing.
+    let candidates = [dir.join("log.txt"), dir.join(format!("log-{}.txt", std::process::id()))];
+    for p in candidates {
+        match OpenOptions::new().create(true).append(true).open(&p) {
+            Ok(f) => {
+                let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+                *LOG.lock().unwrap() = Some((p, f, len));
+                return;
+            }
+            Err(e) => eprintln!("log {}: {e}", p.display()),
+        }
     }
 }
 

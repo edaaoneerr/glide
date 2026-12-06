@@ -100,6 +100,10 @@ extern "C" {
     pub fn CGDisplayShowCursor(d: CGDirectDisplayID) -> i32;
     pub fn CGDisplayRegisterReconfigurationCallback(cb: CGDisplayReconfigurationCallBack, user: *mut c_void) -> i32;
     pub fn CGWarpMouseCursorPosition(p: CGPoint) -> i32;
+    pub fn CGBeginDisplayConfiguration(config: *mut *mut c_void) -> i32;
+    pub fn CGConfigureDisplayOrigin(config: *mut c_void, d: CGDirectDisplayID, x: i32, y: i32) -> i32;
+    pub fn CGCompleteDisplayConfiguration(config: *mut c_void, option: u32) -> i32;
+    pub fn CGCancelDisplayConfiguration(config: *mut c_void) -> i32;
     pub fn CGAssociateMouseAndMouseCursorPosition(connected: u32) -> i32;
 
     pub fn CGEventSourceCreate(state: i32) -> CGEventSourceRef;

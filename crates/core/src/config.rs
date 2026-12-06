@@ -71,6 +71,11 @@ pub struct MacOpts {
     pub remap: BTreeMap<String, String>,
     /// Keep the Mac's own trackpad/mouse out of displays that show Windows.
     pub confine_local_cursor: bool,
+    /// EDID id of the display that must be the Mac's main display (menu bar,
+    /// Dock) whenever it is connected.  macOS often moves "main" to another
+    /// display when a monitor disappears during an input switch and does not
+    /// move it back.  Empty = leave macOS alone.
+    pub primary: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -94,6 +99,8 @@ pub struct Editor {
 pub struct MonitorCfg {
     pub name: String,
     /// EDID id ("GSM5CEC"), optionally "#serial".  "BUILTIN" = MacBook panel.
+    /// Several ids separated by '|': monitors report a different product
+    /// code on each input.  Unknown variants are learned automatically.
     pub id: String,
     pub x: f64,
     pub y: f64,
@@ -189,7 +196,7 @@ impl Default for Input {
 
 impl Default for MacOpts {
     fn default() -> Self {
-        MacOpts { swap_iso_keys: false, keyboard_type: 41, remap: BTreeMap::new(), confine_local_cursor: true }
+        MacOpts { swap_iso_keys: false, keyboard_type: 41, remap: BTreeMap::new(), confine_local_cursor: true, primary: "GSM5CEC|GSM5CEB".into() }
     }
 }
 
@@ -233,7 +240,7 @@ impl Default for Config {
             monitors: vec![
                 MonitorCfg {
                     name: "ASUS".into(),
-                    id: "AUS2723".into(),
+                    id: "AUS2723|AUS2722".into(),
                     x: 0.0,
                     y: 0.0,
                     w: 2560.0,
@@ -249,7 +256,7 @@ impl Default for Config {
                 },
                 MonitorCfg {
                     name: "LG".into(),
-                    id: "GSM5CEC".into(),
+                    id: "GSM5CEC|GSM5CEB".into(),
                     x: 2560.0,
                     y: 0.0,
                     w: 2560.0,

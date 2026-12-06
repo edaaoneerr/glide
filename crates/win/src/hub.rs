@@ -134,7 +134,12 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
         }
         AgentMsg::Displays { displays } => {
             info!("Mac displays: {}", displays.iter().map(|d| format!("{} {:?}", d.key, d.rect)).collect::<Vec<_>>().join(", "));
-            shared.world.lock().unwrap().displays[Computer::Mac.idx()] = displays;
+            let learned = {
+                let mut w = shared.world.lock().unwrap();
+                w.displays[Computer::Mac.idx()] = displays;
+                w.learn_aliases(Computer::Mac)
+            };
+            persist_aliases(shared, learned);
             send_visible(shared);
             shared.input(InputCmd::Refresh);
             shared.tray_refresh();
@@ -185,9 +190,32 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
     }
 }
 
+/// Store monitor ids learned from per-input EDID variants in config.toml.
+fn persist_aliases(shared: &Arc<Shared>, learned: Vec<(usize, String)>) {
+    if learned.is_empty() {
+        return;
+    }
+    let names: Vec<String> = {
+        let w = shared.world.lock().unwrap();
+        learned.iter().map(|(i, _)| w.monitors[*i].name.clone()).collect()
+    };
+    let mut cfg = shared.cfg.write().unwrap();
+    for ((_, id), name) in learned.iter().zip(&names) {
+        if let Some(m) = cfg.monitors.iter_mut().find(|m| &m.name == name) {
+            info!("monitor {name}: learned id alias -> {id}");
+            m.id = id.clone();
+        }
+    }
+    if let Err(e) = cfg.save(&shared.cfg_path) {
+        warn!("saving learned monitor ids failed: {e}");
+    }
+}
+
 pub fn send_visible(shared: &Arc<Shared>) {
     let w = shared.world.lock().unwrap();
-    let keys = w.visible_displays(Computer::Mac).iter().map(|d| d.key.clone()).collect();
+    // Only displays that belong to a configured monitor showing the Mac; an
+    // empty list means "no restriction" on the Mac side.
+    let keys = w.cursor_displays(Computer::Mac).iter().map(|d| d.key.clone()).collect();
     let park = w.park_point(Computer::Mac);
     drop(w);
     shared.send(HostMsg::Visible { keys, park });
@@ -214,7 +242,12 @@ pub fn refresh_win_displays(shared: &Arc<Shared>) {
         "Windows displays: {}",
         ds.iter().map(|d| format!("{} {} {:?} winddc#{}", d.os.key, d.gdi_name, d.os.rect, d.winddc_index)).collect::<Vec<_>>().join(", ")
     );
-    shared.world.lock().unwrap().displays[Computer::Win.idx()] = ds.iter().map(|d| d.os.clone()).collect();
+    let learned = {
+        let mut w = shared.world.lock().unwrap();
+        w.displays[Computer::Win.idx()] = ds.iter().map(|d| d.os.clone()).collect();
+        w.learn_aliases(Computer::Win)
+    };
+    persist_aliases(shared, learned);
     // Keep the last known handle of monitors Windows dropped (needed to switch
     // them back when the monitor hot-unplugs on input change).
     let mut cache = shared.win_displays.lock().unwrap();

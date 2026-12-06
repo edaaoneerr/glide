@@ -50,3 +50,29 @@ pub fn enumerate() -> Vec<MacDisplay> {
     }
     out
 }
+
+/// Make the display matching `want` (EDID id, e.g. "GSM5CEC") the main
+/// display by moving it to (0,0) and shifting the others, keeping their
+/// relative arrangement.  Returns true if something was changed.
+pub fn ensure_primary(want: &str) -> bool {
+    if want.trim().is_empty() {
+        return false;
+    }
+    let ds = enumerate();
+    let Some(target) = ds.iter().find(|d| edid::key_matches(want, &d.os.key)) else { return false };
+    let (ox, oy) = (target.os.rect.x, target.os.rect.y);
+    if ox == 0.0 && oy == 0.0 {
+        return false; // already main
+    }
+    unsafe {
+        let mut cfg = std::ptr::null_mut();
+        if CGBeginDisplayConfiguration(&mut cfg) != 0 {
+            return false;
+        }
+        for d in &ds {
+            CGConfigureDisplayOrigin(cfg, d.id, (d.os.rect.x - ox) as i32, (d.os.rect.y - oy) as i32);
+        }
+        // kCGConfigureForSession: until logout, like the Displays settings pane
+        CGCompleteDisplayConfiguration(cfg, 1) == 0
+    }
+}

@@ -31,8 +31,14 @@ pub fn display_key(pnp: &str, product: u16, serial: Option<u32>) -> String {
     }
 }
 
-/// Does configured id `want` (e.g. "GSM5CEC" or "GSM5CEC#1234") match a key?
+/// Does configured id `want` match a key?  `want` may list alternatives
+/// separated by '|': a monitor reports a different EDID product code on each
+/// input (LG: GSM5CEC on the Windows input, GSM5CEB on the Mac input).
 pub fn key_matches(want: &str, key: &str) -> bool {
+    want.split('|').any(|w| !w.trim().is_empty() && key_matches_one(w, key))
+}
+
+fn key_matches_one(want: &str, key: &str) -> bool {
     let want = want.trim().to_ascii_uppercase();
     let key = key.to_ascii_uppercase();
     if want.contains('#') {
@@ -42,9 +48,40 @@ pub fn key_matches(want: &str, key: &str) -> bool {
     }
 }
 
+/// Split "GSM5CEB#634208" into ("GSM", 0x5CEB).
+pub fn parse_key(key: &str) -> Option<(String, u16)> {
+    let base = key.split('#').next()?;
+    if base.len() != 7 {
+        return None;
+    }
+    let (v, p) = base.split_at(3);
+    if !v.chars().all(|c| c.is_ascii_uppercase()) {
+        return None;
+    }
+    Some((v.to_string(), u16::from_str_radix(p, 16).ok()?))
+}
+
+/// Is `key` probably the same physical monitor as configured `want`, seen
+/// through another input (same manufacturer, product code within ±3)?
+pub fn near_match(want: &str, key: &str) -> bool {
+    let Some((kv, kp)) = parse_key(key) else { return false };
+    want.split('|').filter_map(|w| parse_key(w.trim())).any(|(v, p)| v == kv && p != kp && p.abs_diff(kp) <= 3)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn per_input_product_codes() {
+        assert!(key_matches("GSM5CEC|GSM5CEB", "GSM5CEB#634208"));
+        assert!(key_matches("AUS2723|AUS2722", "AUS2723"));
+        assert!(!key_matches("GSM5CEC", "GSM5CEB#634208"));
+        assert!(near_match("GSM5CEC", "GSM5CEB#634208"));
+        assert!(near_match("AUS2723", "AUS2722#16843009"));
+        assert!(!near_match("AUS2723", "GSM5CEB"));
+        assert!(!near_match("AUS2723", "AUS2723"));
+        assert!(!near_match("GSM5CEC", "APPA05C#1"));
+    }
     #[test]
     fn lg_and_asus() {
         // GSM = 0x1E6D, AUS = 0x06B3
