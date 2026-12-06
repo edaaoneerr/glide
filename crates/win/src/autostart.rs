@@ -24,9 +24,13 @@ pub fn enabled() -> bool {
 }
 
 pub fn set(on: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    set_path(on, &exe)
+}
+
+pub fn set_path(on: bool, exe: &std::path::Path) -> Result<(), String> {
     unsafe {
         if on {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let v = wide(&format!("\"{}\"", exe.display()));
             let r = RegSetKeyValueW(HKEY_CURRENT_USER, wide(RUN).as_ptr(), wide(NAME).as_ptr(), REG_SZ, v.as_ptr() as _, (v.len() * 2) as u32);
             if r != 0 {

@@ -25,6 +25,8 @@ mod hub;
 #[cfg(windows)]
 mod input;
 #[cfg(windows)]
+mod install;
+#[cfg(windows)]
 mod mute;
 #[cfg(windows)]
 mod net_host;
@@ -34,6 +36,8 @@ mod panel;
 mod shared;
 #[cfg(windows)]
 mod tray;
+#[cfg(windows)]
+mod update;
 
 #[cfg(windows)]
 pub use app::{quit, reload_config, save_state};
@@ -150,7 +154,18 @@ mod app {
         }
         let dir = config_dir();
         let cfg_path = dir.join("config.toml");
-        let args: Vec<String> = std::env::args().skip(1).collect();
+        let mut args: Vec<String> = std::env::args().skip(1).collect();
+        if args.first().map(|s| s.as_str()) == Some("--after-update") {
+            // Started by the updater: wait for the old version to exit.
+            args.clear();
+            crate::install::wait_other(std::time::Duration::from_secs(15));
+        }
+        if args.is_empty() {
+            monkvm_core::logger::init(dir.clone());
+            if crate::install::ensure_installed() {
+                return; // the installed copy was started instead
+            }
+        }
         if !args.is_empty() {
             attach_console();
         }
@@ -226,7 +241,6 @@ mod app {
                 return;
             }
         }
-        monkvm_core::logger::init(dir.clone());
         crate::mute::init(dir.clone());
         info!("monkvm {} starting, config {}", monkvm_core::VERSION, cfg_path.display());
         let (bindings, errs) = cfg.bindings();
@@ -269,6 +283,8 @@ mod app {
         std::thread::Builder::new().name("net".into()).spawn(move || crate::net_host::run(s)).unwrap();
         let s = shared.clone();
         std::thread::Builder::new().name("pairing".into()).spawn(move || crate::net_host::run_pairing(s)).unwrap();
+        let s = shared.clone();
+        std::thread::Builder::new().name("update".into()).spawn(move || crate::update::run(s)).unwrap();
 
         crate::tray::run(shared.clone()); // returns on quit
         quit(&shared);

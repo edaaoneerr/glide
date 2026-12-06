@@ -549,6 +549,7 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
         "hotkeys": hotkeys,
         "autostart": crate::autostart::enabled(),
         "version": monkvm_core::VERSION,
+        "update": crate::update::state_json(),
         "win_name": std::env::var("COMPUTERNAME").unwrap_or_default(),
         "pairing": pairing,
         "error": shared.last_error.lock().unwrap().clone(),
@@ -642,6 +643,7 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
             crate::tray::open_path(&p.to_string_lossy());
         }
         "quit" => crate::quit(shared),
+        "update" => crate::update::install(shared.clone()),
         _ => {}
     }
     shared.tray_refresh();

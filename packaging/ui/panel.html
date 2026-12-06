@@ -173,6 +173,12 @@ html.opaque .panel { background: #f4f4f7; }
   </div>
 
   <div class="scroll">
+    <div class="card" id="upd" hidden>
+      <div class="row">
+        <div class="grow" id="updtxt"></div>
+        <button class="btn small primary" id="updbtn">Güncelle</button>
+      </div>
+    </div>
     <div id="pairsec" hidden>
       <div class="label">Windows'a bağlan</div>
       <div class="card">
@@ -284,6 +290,11 @@ function render() {
   $("pill").classList.toggle("off", !S.connected);
   $("pilltext").textContent = S.connected ? "BAĞLI" : "BAĞLI DEĞİL";
   $("ver").textContent = "v" + (S.version || "");
+  const U = S.here === "mac" ? {} : (S.update || {});
+  $("upd").hidden = !(U.available || U.note);
+  $("updtxt").innerHTML = U.available ? `Yeni sürüm hazır<small>v${U.available}${U.note ? " · " + U.note : ""}</small>` : (U.note || "");
+  $("updbtn").hidden = !U.available || U.busy;
+  $("updbtn").onclick = () => send({ cmd: "update" });
   $("autost").textContent = S.autostart ? "✓" : "";
 
   // Mac: pairing / finding Windows when not connected

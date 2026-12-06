@@ -19,6 +19,26 @@ pub mod logger;
 pub mod net;
 pub mod proto;
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// CI stamps release builds as 0.1.<run number>; local builds use the crate version.
+pub const VERSION: &str = match option_env!("MONKVM_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+/// True if version `a` is newer than `b` ("0.1.12" > "0.1.9").
+pub fn version_newer(a: &str, b: &str) -> bool {
+    let p = |s: &str| -> Vec<u64> { s.trim_start_matches('v').split('.').map(|x| x.parse().unwrap_or(0)).collect() };
+    p(a) > p(b)
+}
 pub const PROTOCOL_VERSION: u32 = 2;
 pub const DEFAULT_PORT: u16 = 24810;
+
+#[cfg(test)]
+mod version_tests {
+    #[test]
+    fn newer() {
+        assert!(super::version_newer("v0.1.12", "0.1.9"));
+        assert!(!super::version_newer("0.1.9", "0.1.9"));
+        assert!(!super::version_newer("0.1.8", "0.1.10"));
+    }
+}
