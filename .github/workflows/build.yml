@@ -66,19 +66,30 @@ jobs:
           else
             KC=$RUNNER_TEMP/sign.keychain-db
             KCPW=$(uuidgen)
-            echo "$CERT_P12" | base64 --decode > $RUNNER_TEMP/cert.p12
+            echo "Decoding certificate"
+            echo "$CERT_P12" | tr -d ' \r\n' | base64 --decode > $RUNNER_TEMP/cert.p12
+            ls -l $RUNNER_TEMP/cert.p12
             security create-keychain -p "$KCPW" $KC
             security set-keychain-settings -lut 3600 $KC
             security unlock-keychain -p "$KCPW" $KC
+            echo "Importing certificate"
             security import $RUNNER_TEMP/cert.p12 -k $KC -P "$CERT_PW" -T /usr/bin/codesign
             security set-key-partition-list -S apple-tool:,apple: -s -k "$KCPW" $KC >/dev/null
             security list-keychains -d user -s $KC $(security list-keychains -d user | tr -d '"')
-            ID=$(security find-identity -v -p codesigning $KC | grep "Developer ID Application" | head -1 | awk '{print $2}')
+            echo "Imported identities:"
+            security find-identity -v -p codesigning $KC || true
+            ID=$(security find-identity -v -p codesigning $KC | grep "Developer ID Application" | head -1 | awk '{print $2}' || true)
+            if [ -z "$ID" ]; then
+              echo "::error::No valid 'Developer ID Application' identity in MACOS_CERT_P12 (export the certificate together with its private key)"
+              exit 1
+            fi
             codesign --force --options runtime --timestamp \
               --entitlements packaging/macos/entitlements.plist --sign "$ID" $APP
             codesign --verify --strict --verbose=2 $APP
-            if [ -n "${NOTARY_P8:-}" ]; then
-              echo "$NOTARY_P8" | base64 --decode > $RUNNER_TEMP/key.p8
+            if [ -n "${NOTARY_P8:-}" ] && { [ -z "${NOTARY_KEY_ID:-}" ] || [ -z "${NOTARY_ISSUER:-}" ]; }; then
+              echo "::warning::NOTARY_KEY_ID or NOTARY_ISSUER_ID is empty: signed but not notarized"
+            elif [ -n "${NOTARY_P8:-}" ]; then
+              echo "$NOTARY_P8" | tr -d ' \r\n' | base64 --decode > $RUNNER_TEMP/key.p8
               ditto -c -k --keepParent $APP $RUNNER_TEMP/notarize.zip
               xcrun notarytool submit $RUNNER_TEMP/notarize.zip --wait \
                 --key $RUNNER_TEMP/key.p8 --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
