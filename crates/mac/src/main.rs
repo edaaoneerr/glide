@@ -25,6 +25,8 @@ mod panel;
 #[cfg(target_os = "macos")]
 mod ui;
 #[cfg(target_os = "macos")]
+mod update;
+#[cfg(target_os = "macos")]
 mod winmove;
 
 #[cfg(target_os = "macos")]
@@ -127,5 +129,6 @@ fn main() {
     }
     agent::init(cfg, cfg_path, dir);
     std::thread::Builder::new().name("net".into()).spawn(agent::run).unwrap();
+    std::thread::Builder::new().name("update".into()).spawn(update::run).unwrap();
     ui::run_app();
 }

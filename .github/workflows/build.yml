@@ -10,6 +10,11 @@ on:
         description: "Publish this build as a GitHub release (Windows in-app updates pick it up)"
         type: boolean
         default: false
+      channel:
+        description: "beta = pre-release, only offered to installs on the Beta channel; stable = offered to everyone"
+        type: choice
+        options: [beta, stable]
+        default: beta
 
 # Versions: a tag vX.Y.Z builds X.Y.Z.  Other builds are <VERSION_BASE>.<run
 # number> (repository variable VERSION_BASE, default 0.1).  Only tags and a
@@ -163,7 +168,9 @@ jobs:
               --title "monkvm $V" --notes-file "$NOTES" --generate-notes \
               dist/monkvm-windows/monkvm.exe dist/monkvm-macos/monkvm-mac.zip
           else
-            gh release create "v$V" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "monkvm $V" --notes "Build ${{ github.run_number }} from ${{ github.ref_name }} @ ${GITHUB_SHA::7}" \
+            PRE=""; KIND="Stable build"
+            if [ "${{ inputs.channel }}" != "stable" ]; then PRE="--prerelease"; KIND="Test build (Beta channel)"; fi
+            gh release create "v$V" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" $PRE \
+              --title "monkvm $V" --notes "$KIND ${{ github.run_number }} from ${{ github.ref_name }} @ ${GITHUB_SHA::7}" \
               dist/monkvm-windows/monkvm.exe dist/monkvm-macos/monkvm-mac.zip
           fi

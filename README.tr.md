@@ -42,7 +42,7 @@ tarzı araçlarda bu yok.
   ekran yakalama yok, görüntü yoluna (HDR, VRR, yüksek Hz) dokunulmaz.
 - **Tepsi / menü çubuğu paneli**: monitör yerleşimi (sürükle-bırak), giriş
   seçimi, kısayol düzenleyici, Türkçe/İngilizce, açık/koyu tema.
-- **Uygulama içi güncelleme** (Windows, GitHub Releases).
+- **Uygulama içi güncelleme** (Windows ve macOS): test sürümleri için Beta kanalı, istenen eski sürüme tek tıkla dönüş.
 
 ## Kurulum
 

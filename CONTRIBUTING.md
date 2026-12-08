@@ -54,10 +54,16 @@ Pushing to `main` builds but does **not** publish. To release:
 git tag v0.2.0 && git push origin v0.2.0
 ```
 
-CI builds `monkvm.exe` and `monkvm-mac.zip` and attaches them to the release;
-Windows installs offer the update in the panel. A manual *Run workflow* with
-"release" checked publishes a test build as `<VERSION_BASE>.<run>` (repository
-variable `VERSION_BASE`, default `0.1`). Keep `VERSION_BASE` at or above the
-last tag so test builds are offered as updates.
+CI builds `monkvm.exe` and `monkvm-mac.zip` and attaches them to the release.
+Both apps check GitHub Releases every 6 hours and offer the update in the
+panel (Settings → Updates); nobody has to uninstall anything.
+
+**Testing a branch on your own machines:** Actions → build → *Run workflow*,
+pick the branch, check "release", channel **beta**. That publishes a
+pre-release `<VERSION_BASE>.<run>` (repository variable `VERSION_BASE`, default
+`0.1`). Only installs set to the **Beta** channel are offered it. To go back,
+Settings → Updates → *Install another version* and pick the last stable one;
+`config.toml` is copied to `backups/` before every switch. Keep
+`VERSION_BASE` at or above the last tag so test builds count as newer.
 
 By contributing you agree that your contribution is licensed under the MIT license.

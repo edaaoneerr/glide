@@ -18,6 +18,7 @@ pub mod layout;
 pub mod logger;
 pub mod net;
 pub mod prefs;
+pub mod releases;
 pub mod proto;
 
 /// CI stamps builds (tag "v0.2.0" -> "0.2.0", else 0.1.<run number>);

@@ -207,6 +207,7 @@ pub unsafe fn render() {
     v["mic_driver"] = crate::audio::mic_driver_installed().into();
     v["prefs"] = serde_json::to_value(monkvm_core::prefs::load(&agent::get().dir)).unwrap_or_default();
     v["host"] = agent::get().cfg.network.host.clone().into();
+    v["update"] = crate::update::state_json();
     v["manual_error"] = MANUAL_ERR.lock().unwrap().clone().into();
     if let Some(n) = MIC_NOTE.lock().unwrap().clone() {
         v["audio"]["note"] = n.into();
@@ -240,6 +241,9 @@ extern "C" fn on_script(_this: Id, _cmd: Sel, _ucc: Id, message: Id) {
                 render();
             }
             "discover" => crate::pairing::discover(),
+            "update" => crate::update::install(v["version"].as_str().map(String::from)),
+            "update_check" => crate::update::check_async(),
+            "update_beta" => crate::update::set_beta(v["beta"].as_bool().unwrap_or(false)),
             "ui_pref" => {
                 monkvm_core::prefs::update(&a.dir, v["lang"].as_str(), v["theme"].as_str());
                 render();

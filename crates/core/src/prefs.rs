@@ -11,6 +11,8 @@ pub struct UiPrefs {
     pub lang: String,
     /// "" (follow the system), "light" or "dark".
     pub theme: String,
+    /// Offer test builds (GitHub pre-releases) as updates.
+    pub beta: bool,
 }
 
 const FILE: &str = "ui.toml";
@@ -21,13 +23,23 @@ pub fn load(dir: &Path) -> UiPrefs {
 
 /// Apply `{"lang": .., "theme": ..}` from the panel and save.
 pub fn update(dir: &Path, lang: Option<&str>, theme: Option<&str>) -> UiPrefs {
+    save(dir, |p| {
+        if let Some(l) = lang {
+            p.lang = if matches!(l, "en" | "tr") { l.into() } else { String::new() };
+        }
+        if let Some(t) = theme {
+            p.theme = if matches!(t, "light" | "dark") { t.into() } else { String::new() };
+        }
+    })
+}
+
+pub fn set_beta(dir: &Path, beta: bool) -> UiPrefs {
+    save(dir, |p| p.beta = beta)
+}
+
+fn save(dir: &Path, f: impl FnOnce(&mut UiPrefs)) -> UiPrefs {
     let mut p = load(dir);
-    if let Some(l) = lang {
-        p.lang = if matches!(l, "en" | "tr") { l.into() } else { String::new() };
-    }
-    if let Some(t) = theme {
-        p.theme = if matches!(t, "light" | "dark") { t.into() } else { String::new() };
-    }
+    f(&mut p);
     let _ = std::fs::create_dir_all(dir);
     if let Ok(s) = toml::to_string(&p) {
         let _ = std::fs::write(dir.join(FILE), s);

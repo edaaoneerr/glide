@@ -346,6 +346,25 @@ html:not(.embedded) .sheet { border-radius: 14px; }
         </div>
       </div>
 
+      <div class="label" data-t="updates"></div>
+      <div class="card">
+        <div class="row">
+          <div class="grow"><span id="upd_ver"></span><small id="upd_state"></small></div>
+          <button class="btn small" id="upd_check" data-t="check_now"></button>
+        </div>
+        <div class="row">
+          <div class="grow"><span data-t="channel"></span><small data-t="channel_sub"></small></div>
+          <div class="seg" id="chanseg"><button data-v="stable" data-t="stable"></button><button data-v="beta" data-t="beta"></button></div>
+        </div>
+        <div class="row stack">
+          <div class="grow"><span data-t="other_version"></span><small data-t="other_version_sub"></small></div>
+          <div style="display:flex;gap:8px;width:100%;margin-top:8px">
+            <select id="upd_list" style="flex:1;max-width:none"></select>
+            <button class="btn small" id="upd_go" data-t="install"></button>
+          </div>
+        </div>
+      </div>
+
       <div class="label" data-t="pairing"></div>
       <div class="card" id="pair_win">
         <div class="row">
@@ -449,6 +468,9 @@ const STR = {
     open_config: "Config file", open_logs: "Logs", diag: "Diagnostics", quit: "Quit",
     pair_request: "Pairing request", pair_same: "Accept if the other computer shows the same code.", reject: "Reject", close: "Close", accept: "Accept",
     main: "main", unknown: "?",
+    updates: "Updates", check_now: "Check", channel: "Channel", channel_sub: "Beta also offers test builds of new changes",
+    stable: "Stable", beta: "Beta", other_version: "Install another version", other_version_sub: "Go back to an earlier build at any time. Your settings stay (a copy is saved in backups/).",
+    up_to_date: "Up to date", version_l: "Version", test_build: "test build",
   },
   tr: {
     tab_home: "Ana", tab_monitors: "Monitörler", tab_hotkeys: "Kısayollar", tab_settings: "Ayarlar",
@@ -488,6 +510,9 @@ const STR = {
     open_config: "Ayar dosyası", open_logs: "Kayıtlar", diag: "Teşhis raporu", quit: "Çıkış",
     pair_request: "Eşleşme isteği", pair_same: "Diğer bilgisayardaki kodla aynıysa onayla.", reject: "Reddet", close: "Kapat", accept: "Onayla",
     main: "ana", unknown: "?",
+    updates: "Güncellemeler", check_now: "Denetle", channel: "Kanal", channel_sub: "Beta, yeni değişikliklerin test sürümlerini de getirir",
+    stable: "Kararlı", beta: "Beta", other_version: "Başka bir sürüm kur", other_version_sub: "İstediğin an eski bir sürüme dönebilirsin. Ayarların kalır (bir kopyası backups/ klasörüne kaydedilir).",
+    up_to_date: "Güncel", version_l: "Sürüm", test_build: "test sürümü",
   },
 };
 let LANG = "en";
@@ -579,7 +604,7 @@ function render() {
 }
 
 function renderHome(here, mons) {
-  const U = here === "mac" ? {} : (S.update || {});
+  const U = S.update || {};
   $("upd").hidden = !(U.available || U.note);
   $("updtxt").innerHTML = U.available ? `${esc(t("update_ready"))}<small>v${esc(U.available)}${U.note ? " · " + esc(U.note) : ""}</small>` : esc(U.note || "");
   $("updbtn").hidden = !U.available || U.busy;
@@ -872,6 +897,19 @@ function renderSettings(here) {
     me.textContent = S.manual_error || "";
   });
   $("search2").onclick = () => send({ cmd: "discover" });
+
+  const U = S.update || {};
+  $("upd_ver").textContent = t("version_l") + " " + (S.version || "");
+  $("upd_state").textContent = U.note || (U.available ? `${t("update_ready")}: v${U.available}` : t("up_to_date"));
+  $("upd_check").onclick = () => send({ cmd: "update_check" });
+  seg($("chanseg"), U.beta ? "beta" : "stable", true, (v) => { U.beta = v === "beta"; send({ cmd: "update_beta", beta: U.beta }); render(); });
+  const vers = U.versions || [];
+  rebuild("vers", $("upd_list"), [vers, S.version, LANG], () => {
+    $("upd_list").innerHTML = vers.map((x) => `<option value="${esc(x.v)}" ${x.v === S.version ? "selected" : ""}>v${esc(x.v)}${x.pre ? " · " + esc(t("test_build")) : ""}${x.v === S.version ? " ✓" : ""}</option>`).join("");
+  });
+  $("upd_list").disabled = !vers.length || !!U.busy;
+  $("upd_go").disabled = !vers.length || !!U.busy;
+  $("upd_go").onclick = () => { const v = $("upd_list").value; if (v && v !== S.version) send({ cmd: "update", version: v }); };
 }
 
 function renderPairing() {

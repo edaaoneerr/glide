@@ -47,7 +47,7 @@ Synergy-style tools do not do.
   wired Ethernet is best.
 - **Tray / menu-bar panel** with monitor arrangement (drag and drop), input
   pickers, hotkey editor, English/Turkish, light/dark.
-- **In-app updates** on Windows from GitHub Releases.
+- **In-app updates** on Windows and macOS from GitHub Releases, with a Beta channel for test builds and one-click install of any earlier version.
 
 ## Install
 

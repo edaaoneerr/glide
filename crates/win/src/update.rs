@@ -8,28 +8,32 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows_sys::Win32::Networking::WinHttp::*;
 
-pub const REPO: &str = "edaaoneerr/monkvm";
+use monkvm_core::releases::Release;
 
 #[derive(Clone, Default)]
 pub struct Status {
-    /// Newer version on GitHub, with its download URL.
-    pub available: Option<(String, String)>,
+    /// Update to offer (newer, in the chosen channel).
+    pub available: Option<Release>,
+    /// Every release with a Windows build (for going back / forward on purpose).
+    pub list: Vec<Release>,
     pub busy: bool,
     pub note: Option<String>,
 }
 
-static STATUS: Mutex<Status> = Mutex::new(Status { available: None, busy: false, note: None });
+static STATUS: Mutex<Status> = Mutex::new(Status { available: None, list: Vec::new(), busy: false, note: None });
 
 pub fn status() -> Status {
     STATUS.lock().unwrap().clone()
 }
 
-pub fn state_json() -> serde_json::Value {
+pub fn state_json(shared: &Shared) -> serde_json::Value {
     let s = status();
     serde_json::json!({
-        "available": s.available.as_ref().map(|a| a.0.clone()),
+        "available": s.available.as_ref().map(|a| a.version.clone()),
         "busy": s.busy,
         "note": s.note,
+        "beta": monkvm_core::prefs::load(&shared.dir).beta,
+        "versions": monkvm_core::releases::menu(&s.list, 12),
     })
 }
 
@@ -109,36 +113,35 @@ pub fn http_get(url: &str, accept: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Latest release: (version, monkvm.exe URL).
-fn latest() -> Result<Option<(String, String)>, String> {
-    let body = http_get(&format!("https://api.github.com/repos/{REPO}/releases/latest"), "application/vnd.github+json")?;
-    let v: serde_json::Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
-    let tag = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
-    if tag.is_empty() || !monkvm_core::version_newer(&tag, monkvm_core::VERSION) {
-        return Ok(None);
-    }
-    let url = v["assets"]
-        .as_array()
-        .and_then(|a| a.iter().find(|x| x["name"] == "monkvm.exe"))
-        .and_then(|x| x["browser_download_url"].as_str())
-        .map(String::from);
-    Ok(url.map(|u| (tag, u)))
+fn fetch() -> Result<Vec<Release>, String> {
+    let body = http_get(monkvm_core::releases::LIST_URL, "application/vnd.github+json")?;
+    monkvm_core::releases::parse(&body, "monkvm.exe")
 }
 
 pub fn check(shared: &Arc<Shared>) {
-    match latest() {
-        Ok(a) => {
+    let beta = monkvm_core::prefs::load(&shared.dir).beta;
+    match fetch() {
+        Ok(list) => {
+            let a = monkvm_core::releases::pick(&list, monkvm_core::VERSION, beta).cloned();
             let mut s = STATUS.lock().unwrap();
-            if let Some((v, _)) = &a {
-                if s.available.as_ref().map(|x| &x.0) != Some(v) {
-                    info!("update: v{v} available");
+            if let Some(r) = &a {
+                if s.available.as_ref().map(|x| &x.version) != Some(&r.version) {
+                    info!("update: v{} available{}", r.version, if r.prerelease { " (test build)" } else { "" });
                 }
             }
             s.available = a;
+            s.list = list;
         }
         Err(e) => info!("update check: {e}"),
     }
     shared.tray_refresh();
+}
+
+/// Switch the channel (panel) and look again.
+pub fn set_beta(shared: &Arc<Shared>, beta: bool) {
+    monkvm_core::prefs::set_beta(&shared.dir, beta);
+    let sh = shared.clone();
+    std::thread::spawn(move || check(&sh));
 }
 
 /// Background checker: shortly after start, then every 6 hours.
@@ -150,26 +153,27 @@ pub fn run(shared: Arc<Shared>) {
     }
 }
 
-/// Download, swap the exe and restart (from the panel's "Güncelle").
-pub fn install(shared: Arc<Shared>) {
+/// Download, swap the exe and restart.  `version`: a specific release
+/// (also older ones, to go back); None = the offered update.
+pub fn install(shared: Arc<Shared>, version: Option<String>) {
     {
         let mut s = STATUS.lock().unwrap();
         if s.busy {
             return;
         }
         s.busy = true;
-        s.note = Some("İndiriliyor…".into());
+        s.note = Some(tr(&shared, "Downloading…", "İndiriliyor…"));
     }
     shared.tray_refresh();
     std::thread::spawn(move || {
-        let r = do_install(&shared);
+        let r = do_install(&shared, version);
         let mut s = STATUS.lock().unwrap();
         s.busy = false;
         match r {
-            Ok(()) => s.note = Some("Yeniden başlatılıyor…".into()),
+            Ok(()) => s.note = Some(tr(&shared, "Restarting…", "Yeniden başlatılıyor…")),
             Err(e) => {
                 warn!("update: {e}");
-                s.note = Some(format!("Güncellenemedi: {e}"));
+                s.note = Some(format!("{}: {e}", tr(&shared, "Update failed", "Güncellenemedi")));
             }
         }
         drop(s);
@@ -177,34 +181,49 @@ pub fn install(shared: Arc<Shared>) {
     });
 }
 
-fn do_install(shared: &Arc<Shared>) -> Result<(), String> {
-    let (ver, url) = match status().available {
-        Some(a) => a,
-        None => latest()?.ok_or("zaten güncel")?,
+fn tr(sh: &Shared, en: &str, trk: &str) -> String {
+    monkvm_core::prefs::pick(crate::tray::turkish(sh), en, trk).to_string()
+}
+
+fn do_install(shared: &Arc<Shared>, version: Option<String>) -> Result<(), String> {
+    let rel = match version {
+        Some(v) => {
+            let list = if status().list.is_empty() { fetch()? } else { status().list };
+            monkvm_core::releases::find(&list, &v).cloned().ok_or(format!("v{v} not found"))?
+        }
+        None => match status().available {
+            Some(a) => a,
+            None => {
+                let beta = monkvm_core::prefs::load(&shared.dir).beta;
+                monkvm_core::releases::pick(&fetch()?, monkvm_core::VERSION, beta).cloned().ok_or("up to date")?
+            }
+        },
     };
+    let (ver, url) = (rel.version.clone(), rel.url.clone());
     let data = http_get(&url, "application/octet-stream")?;
     if data.len() < 1_000_000 || &data[..2] != b"MZ" {
-        return Err("indirilen dosya geçersiz".into());
+        return Err("downloaded file is not valid".into());
     }
+    monkvm_core::releases::backup_config(&shared.dir, monkvm_core::VERSION, &ver);
     let dir = crate::install::dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let new = dir.join("monkvm.new.exe");
-    std::fs::write(&new, &data).map_err(|e| format!("yazılamadı: {e}"))?;
+    std::fs::write(&new, &data).map_err(|e| format!("write: {e}"))?;
     let target = crate::install::exe();
     let old = dir.join("monkvm.old.exe");
     let _ = std::fs::remove_file(&old);
     // A running exe can be renamed (not overwritten): move it aside.
     if target.exists() {
-        std::fs::rename(&target, &old).map_err(|e| format!("eski sürüm taşınamadı: {e}"))?;
+        std::fs::rename(&target, &old).map_err(|e| format!("move old version: {e}"))?;
     }
     if let Err(e) = std::fs::rename(&new, &target) {
         let _ = std::fs::rename(&old, &target);
-        return Err(format!("yeni sürüm yerleştirilemedi: {e}"));
+        return Err(format!("place new version: {e}"));
     }
     info!("update: v{} -> v{ver}, restarting", monkvm_core::VERSION);
     let _ = std::fs::write(dir.join("version.txt"), &ver);
     if !crate::install::launch(&target, &["--after-update"]) {
-        return Err("yeni sürüm başlatılamadı".into());
+        return Err("could not start the new version".into());
     }
     crate::quit(shared);
     Ok(())
