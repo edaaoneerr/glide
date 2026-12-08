@@ -302,6 +302,15 @@ unsafe extern "C" fn tap_cb(_p: *mut c_void, ty: u32, e: CGEventRef, _user: *mut
     if !a.cfg.mac.confine_local_cursor {
         return e;
     }
+    // THE half cursor: monkvm parks the Mac cursor on a display that shows
+    // Windows (deliberately invisible there).  Move events we had posted
+    // just before still arrive here afterwards; seeing the cursor on a
+    // "hidden" display, this tap pulled it back to the nearest visible
+    // edge, where a sliver of it stayed.  Confine only the Mac's own mouse,
+    // and never while the cursor is parked.
+    if ours || crate::inject::PARKED.load(std::sync::atomic::Ordering::Relaxed) {
+        return e;
+    }
     let Ok(c) = a.confine.try_lock() else { return e };
     let (vis, hid) = &*c;
     if hid.iter().any(|r| r.contains(p.x, p.y)) && !vis.iter().any(|r| r.contains(p.x, p.y)) {

@@ -96,3 +96,4 @@ Fresh install (rename/move `%APPDATA%\monkvm` aside first):
 - [ ] Windows panel: Ses testi → Giriş → Corsair: level moves; "Kendi sesimi dinle" plays it in the headset; "Mac'e giden" shows packets (or a firewall hint).
 - [ ] Ses testi → Çıkış → Çal: chime in the selected device (Windows) / Mac output.
 - [ ] Windows mouse crosses ASUS → LG (Mac) while the LG leaves Windows: no sliver of the Windows cursor at the ASUS right edge; cursor back to normal when coming back. Kill monkvm.exe while on the Mac: next start restores the cursor.
+- [ ] 0.1.46 half cursor root cause (from diag on her hardware: Mac sees LG at 2560..5120 while it shows Windows; park = LG centre; cursor was found pulled back to the ASUS edge): the confine tap no longer touches monkvm's own events or a parked cursor. Self-test: Windows SendInput crossings LG→ASUS→LG ×20, diag.request after each, Mac cursor must be at the park point (3840,720) or hidden every time.

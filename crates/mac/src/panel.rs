@@ -210,7 +210,7 @@ pub unsafe fn render() {
     let drv = crate::audio::mic_driver_state();
     v["mic_driver"] = (drv != "missing").into();
     v["mic_driver_state"] = drv.into();
-    v["mac_audio"] = crate::audio::devices_json();
+    v["mac_audio"] = crate::audio::devices_cached(|| on_main(Box::new(|| unsafe { render() })));
     v["mic_install"] = MIC_INSTALL.lock().unwrap().clone();
     v["prefs"] = serde_json::to_value(monkvm_core::prefs::load(&agent::get().dir)).unwrap_or_default();
     v["host"] = agent::get().cfg.network.host.clone().into();
@@ -257,8 +257,11 @@ extern "C" fn on_script(_this: Id, _cmd: Sel, _ucc: Id, message: Id) {
             "close" => hide(),
             // Sound test: the Mac's own devices, handled here.
             "audio_test" => {
+                // Never on the main thread: starting the input device can wait
+                // for macOS (microphone permission prompt, device wake-up),
+                // which froze the panel ("not responding").
                 if v["on"].as_bool().unwrap_or(true) && is_open() {
-                    crate::audio::test_renew(level_tick);
+                    std::thread::spawn(|| crate::audio::test_renew(level_tick));
                 } else {
                     crate::audio::test_stop();
                 }

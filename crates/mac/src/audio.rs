@@ -791,6 +791,31 @@ unsafe fn has_streams(d: AudioObjectID, scope: u32) -> bool {
     AudioObjectGetPropertyDataSize(d, &a, 0, std::ptr::null(), &mut n) == 0 && n > 8
 }
 
+static DEV_CACHE: Mutex<(Option<std::time::Instant>, serde_json::Value)> = Mutex::new((None, serde_json::Value::Null));
+static DEV_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Device list for the panel without touching Core Audio on the main
+/// thread: the cached list, refreshed in the background every 2 s.
+pub fn devices_cached(done: fn()) -> serde_json::Value {
+    let (t, v) = DEV_CACHE.lock().unwrap().clone();
+    if t.map_or(true, |t| t.elapsed() > Duration::from_secs(2)) && !DEV_BUSY.swap(true, Ordering::AcqRel) {
+        std::thread::spawn(move || {
+            let changed = {
+                let v = devices_json();
+                let mut c = DEV_CACHE.lock().unwrap();
+                let changed = c.1 != v;
+                *c = (Some(std::time::Instant::now()), v);
+                changed
+            };
+            DEV_BUSY.store(false, Ordering::Release);
+            if changed {
+                done();
+            }
+        });
+    }
+    v
+}
+
 /// { inputs: [{id, name, kind, default}], outputs: [...] }
 pub fn devices_json() -> serde_json::Value {
     unsafe {
@@ -821,6 +846,7 @@ pub fn set_default_device(id: u32, input: bool) {
         let st = AudioObjectSetPropertyData(SYSTEM, &a, 0, std::ptr::null(), 4, &id as *const _ as _);
         info!("audio: default {} -> {id} ({st})", if input { "input" } else { "output" });
     }
+    DEV_CACHE.lock().unwrap().0 = None;
     // A choice made by hand wins over our automatic one.
     if input {
         *PREV_INPUT.lock().unwrap() = None;
@@ -921,9 +947,13 @@ fn meter_stop() {
 
 /// Start or renew the sound test; `tick` refreshes the panel meters.
 pub fn test_renew(tick: fn()) {
+    static STARTING: Mutex<()> = Mutex::new(());
     *METER_RENEWED.lock().unwrap() = Some(std::time::Instant::now());
-    if METER.lock().unwrap().is_none() {
-        meter_start();
+    {
+        let _g = STARTING.lock().unwrap();
+        if METER.lock().unwrap().is_none() {
+            meter_start();
+        }
     }
     if !METER_TICK.swap(true, Ordering::AcqRel) {
         std::thread::spawn(move || {
