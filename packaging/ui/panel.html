@@ -487,7 +487,7 @@ const STR = {
     l_dyn: "Keyboard and mouse follow the monitor under the cursor", l_audio: "Headset sound: {c}", l_audio_t: "Headset sound switches",
     power: "Turn monitors off together", power_sub: "When you are away, both computers turn their displays off, so a monitor wired to both really goes dark (good for OLED). Any input wakes both.",
     power_off: "Off", power_win: "Windows timer", power_custom: "Custom", power_after: "After this long without input on either computer", min: "min",
-    win_mic: "Microphone on Windows", default_dev: "Windows default", mic_signal: "Signal reaching the Mac", no_signal: "none — check the microphone on Windows",
+    win_mic: "Microphone on Windows", default_dev: "Windows default", mic_signal: "Signal reaching the Mac", no_signal: "none — check the microphone on Windows", silent: "arrives but silent — microphone muted, or Windows privacy blocks desktop apps",
     updates: "Updates", check_now: "Check", channel: "Channel", channel_sub: "Beta also offers test builds of new changes",
     stable: "Stable", beta: "Beta", other_version: "Install another version", other_version_sub: "Go back to an earlier build at any time. Your settings stay (a copy is saved in backups/).",
     up_to_date: "Up to date", version_l: "Version", test_build: "test build",
@@ -534,7 +534,7 @@ const STR = {
     l_dyn: "Klavye ve fare, imlecin olduğu monitörü takip eder", l_audio: "Kulaklık sesi: {c}", l_audio_t: "Kulaklık sesi değişir",
     power: "Monitörleri birlikte kapat", power_sub: "Uzaktayken iki bilgisayar da ekranlarını kapatır; iki bilgisayara bağlı monitör de gerçekten kararır (OLED için iyi). Herhangi bir girdi ikisini de uyandırır.",
     power_off: "Kapalı", power_win: "Windows süresi", power_custom: "Özel", power_after: "İki bilgisayarda da bu kadar süre girdi olmazsa", min: "dk",
-    win_mic: "Windows'taki mikrofon", default_dev: "Windows varsayılanı", mic_signal: "Mac'e gelen sinyal", no_signal: "yok — Windows'taki mikrofonu kontrol et",
+    win_mic: "Windows'taki mikrofon", default_dev: "Windows varsayılanı", mic_signal: "Mac'e gelen sinyal", no_signal: "yok — Windows'taki mikrofonu kontrol et", silent: "geliyor ama sessiz — mikrofon kapalı ya da Windows gizlilik ayarı masaüstü uygulamalarını engelliyor",
     updates: "Güncellemeler", check_now: "Denetle", channel: "Kanal", channel_sub: "Beta, yeni değişikliklerin test sürümlerini de getirir",
     stable: "Kararlı", beta: "Beta", other_version: "Başka bir sürüm kur", other_version_sub: "İstediğin an eski bir sürüme dönebilirsin. Ayarların kalır (bir kopyası backups/ klasörüne kaydedilir).",
     up_to_date: "Güncel", version_l: "Sürüm", test_build: "test sürümü",
@@ -673,8 +673,8 @@ function renderHome(here, mons) {
   $("miclvlrow").hidden = !A.mic_here;
   if (A.mic_here) {
     const lv = A.mic_level;
-    $("miclvl").textContent = lv == null ? t("no_signal") : "▮".repeat(Math.max(1, Math.round(lv / 20))) + "▯".repeat(5 - Math.max(1, Math.round(lv / 20)));
-    $("miclvl").style.color = lv == null ? "var(--orange)" : "var(--green)";
+    $("miclvl").textContent = lv == null ? t("no_signal") : lv === 0 ? t("silent") : "▮".repeat(Math.max(1, Math.round(lv / 20))) + "▯".repeat(5 - Math.max(1, Math.round(lv / 20)));
+    $("miclvl").style.color = lv ? "var(--green)" : "var(--orange)";
   }
   $("micinst").hidden = !(here === "mac" && S.mic_driver === false);
   $("micbtn").onclick = () => send({ cmd: "install_mic" });

@@ -294,6 +294,10 @@ unsafe extern "C" fn tap_cb(_p: *mut c_void, ty: u32, e: CGEventRef, _user: *mut
         CGEventTapEnable(TAP.load(Ordering::Acquire), true);
         return e;
     }
+    if crate::inject::cursor_hidden() {
+        // The Mac's own mouse moved while Windows has control: show it.
+        crate::inject::show_cursor();
+    }
     let p = CGEventGetLocation(e);
     let a = agent::get();
     let Ok(c) = a.confine.try_lock() else { return e };
