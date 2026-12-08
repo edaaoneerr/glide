@@ -1,109 +1,135 @@
-# monkvm — fiziksel monitör merkezli yazılım KVM (Windows + macOS)
+# monkvm
 
-Klavye ve fare Windows'a bağlı. monkvm bilgisayarları "sağda/solda" diye
-yerleştirmez: **fiziksel monitörleri** (EDID kimliğiyle: LG `GSM5CEC`, ASUS
-`AUS2723`) ve her birinin o an **hangi bilgisayarı gösterdiğini** takip eder.
-Cursor bir monitörün kenarına geldiğinde, fiziksel komşu monitör hangi
-bilgisayarı gösteriyorsa oraya, aynı oranda (aynı fiziksel yükseklikte) geçer.
-Başka bilgisayarı gösteren monitördeki "görünmeyen masaüstüne" cursor hiç girmez.
+**A software KVM for Windows + macOS that thinks in physical monitors.**
+Move the cursor onto a monitor, and keyboard, mouse and (optionally) the
+monitor's own input follow the computer that monitor shows.
 
-## Bileşenler
+[Türkçe README](README.tr.md) · [Download](https://github.com/edaaoneerr/monkvm/releases/latest) · [Compatibility](docs/COMPATIBILITY.md) · [Contributing](CONTRIBUTING.md)
 
-| Parça | Açıklama |
-|---|---|
-| `crates/core` | Monitör modeli + yönlendirme, ayarlar, protokol, Noise şifreli bağlantı, tuş eşlemesi (platformdan bağımsız, birim testli) |
-| `crates/win` → `monkvm.exe` | Windows (ana bilgisayar): hook/raw input, ClipCursor, DDC/CI (dxva2) + NVAPI I2C (LG alt protokol), tepsi simgesi, pano, yerleşim düzenleyici |
-| `crates/mac` → `monkvm.app` | macOS (ajan): CGEvent ile giriş, menü çubuğu, ekran algılama, Mac klavyesi için kısayollar |
+<!-- TODO: add docs/media/demo.gif (cursor crosses from the left monitor to the right one, control moves from Windows to the Mac) above the screenshots -->
+<p>
+<img src="docs/media/panel-home-tr-light.png" width="260" alt="Panel: home">
+<img src="docs/media/panel-monitors-tr-light.png" width="260" alt="Panel: monitors">
+<img src="docs/media/panel-hotkeys-en-dark.png" width="260" alt="Panel: hotkeys">
+</p>
 
-## Performans tasarımı
+## How is this different from Synergy / Deskflow / Barrier?
 
-* Windows yerel kontrolde **fare hook'u yoktur**. Fiziksel fare hareketi hiç
-  yeniden üretilmez/geciktirilmez.
-* Her iki monitör Windows'tayken (ör. oyun) uygulama fare olaylarını **hiç
-  almaz** (raw input kaydı kaldırılır). Sadece klavye LL hook'u (kısayollar)
-  kalır; ağ trafiği sadece Mac bağlıyken 2 paket/sn kalp atışıdır.
-* Bir monitör Mac'i gösterirken kenar takibi için asenkron raw input kullanılır
-  (imleci/oyunu geciktiremez).
-* Mac kontroldeyken hareket 8 kHz farelerde bile toplanıp en fazla
-  `max_move_rate_hz` (varsayılan 1000) pakete indirilir, hiçbir delta kaybolmaz.
-* Ekran yakalama/video yok. DDC okuma yoklaması varsayılan **kapalı**
-  (I2C yoklaması bazı NVIDIA sistemlerinde takılma yapabildiği için); kaynak
-  değişikliği ekran olaylarında (hotplug) algılanır.
-* Görüntü yoluna (HDR, VRR/G-SYNC, 540/720 Hz) hiç dokunulmaz: yalnızca DDC
-  giriş komutu gönderilir.
+Synergy-style tools place *computers* next to each other ("the Mac is to the
+right of the PC"). That breaks down when the same monitors are plugged into
+both computers and you flip inputs: suddenly the "right" screen shows the
+other machine and the cursor walks onto a desktop you cannot see. monkvm
+models the **physical monitors on your desk** (identified by their EDID) and
+tracks which computer each one shows right now. The cursor crosses to whatever
+the neighbouring monitor is displaying, at the same physical height, and it
+never enters a desktop that is not on screen. Hotkeys can also switch the
+monitors' inputs over DDC/CI, so one key turns "both monitors on the PC" into
+"left PC, right Mac" with keyboard and mouse following. On top of that it
+carries headset audio and the microphone between the computers, which
+Synergy-style tools do not do.
 
-## Kurulum
+## Features
 
-### Windows
-1. `monkvm.exe`'yi bir klasöre koy (ör. `C:\Tools\monkvm\`), çalıştır.
-   İlk çalıştırmada `%APPDATA%\monkvm\config.toml` senin donanımına göre oluşur
-   ve rastgele eşleştirme anahtarı üretilir.
-2. Tepsi menüsü → **Eşleştirme anahtarını kopyala**.
-3. Önerilen: yönetici PowerShell'de bir kez `monkvm.exe --install-task`
-   (oturum açılışında yüksek yetkiyle başlar; yönetici pencereleri öndeyken de
-   klavye çalışır). Ya da tepsi → *Windows açılışında başlat*.
-4. Windows Güvenlik Duvarı ilk açılışta soracak: **Özel ağ** için izin ver
-   (TCP 24810).
+- **Monitor-aware cursor crossing**: works with mixed layouts (left monitor on
+  Windows, right on the Mac) and any input you flip by hand or by hotkey.
+- **Input switching over DDC/CI** (standard VCP 0x60), with the LG alternate
+  protocol over NVIDIA I2C for LG monitors that ignore standard switching.
+- **Hotkeys** (Ctrl+Alt+F1…F12 by default, editable in the panel): all to PC,
+  all to Mac, split either way, toggle one monitor, keyboard/mouse only.
+- **Headset sharing**: Mac sound in the headset on the PC, and the headset
+  microphone as a virtual microphone on the Mac.
+- **Clipboard** text and images, both ways.
+- **Pairing by a 6-digit code**, end-to-end encryption (Noise NNpsk0).
+- **Stays out of the way of games**: no mouse hook while the PC is in control,
+  raw input only while a monitor shows the Mac, mouse moves batched up to
+  1000 Hz, no screen capture, and the display path (HDR, VRR, high refresh) is
+  never touched. Latency is your network's round trip (shown in the panel);
+  wired Ethernet is best.
+- **Tray / menu-bar panel** with monitor arrangement (drag and drop), input
+  pickers, hotkey editor, English/Turkish, light/dark.
+- **In-app updates** on Windows from GitHub Releases.
+
+## Install
+
+### Windows (the computer with the keyboard and mouse)
+1. Download `monkvm.exe` from [Releases](https://github.com/edaaoneerr/monkvm/releases/latest) and run it.
+   The build is not code-signed yet: SmartScreen shows *More info → Run anyway*.
+2. It installs itself for your user, starts in the tray, detects your monitors,
+   reads their current inputs over DDC/CI and writes
+   `%APPDATA%\monkvm\config.toml`.
+3. Allow it on **private networks** when the firewall asks (TCP 24810).
+4. Open the panel (click the tray icon) → **Monitors**: drag the monitors to
+   match your desk and pick the input the Mac is plugged into on each monitor.
 
 ### macOS
-1. `monkvm.app`'i Programlar'a taşı. İmzasız (ad-hoc) olduğundan ilk açılışta
-   sağ tık → Aç.
-2. Terminal: `/Applications/monkvm.app/Contents/MacOS/monkvm-mac --set-key <ANAHTAR>`
-   (Windows IP'si farklıysa `--set-host 192.168.1.12:24810`).
-3. Aç; **Sistem Ayarları → Gizlilik ve Güvenlik → Erişilebilirlik**'te monkvm'e izin ver.
-4. Mac'in giriş kaynağını **Türkçe Q** yap. Tuşlar fiziksel konumla gider,
-   karakterleri Mac'in kendi düzeni üretir (ğüşiöç, AltGr→Option karakterleri).
+1. Download `monkvm-mac.zip`, unzip, move `monkvm.app` to Applications, open it.
+2. Grant **System Settings → Privacy & Security → Accessibility**.
+3. Click the menu-bar icon: your PC appears under *Connect to Windows* → **Pair**,
+   then confirm the same 6-digit code on Windows.
+   If discovery cannot see the PC (different subnet, VPN), use
+   *Connect by address*: copy the key on Windows (Settings → Copy pairing key),
+   type the PC's IP on the Mac and press **Paste key & connect**.
+4. Optional: install the virtual microphone from the panel (Home → Sound).
 
-## Kısayollar (varsayılan, `config.toml` → `[[hotkey]]`)
+## Default hotkeys (two monitors)
 
-| Kısayol | LG | ASUS | Klavye/fare |
+| Hotkey | Left monitor | Right monitor | Keyboard/mouse |
 |---|---|---|---|
 | Ctrl+Alt+F1 | Windows | Windows | Windows |
 | Ctrl+Alt+F2 | Mac | Mac | Mac |
-| Ctrl+Alt+F3 | Mac | Windows | Dinamik |
-| Ctrl+Alt+F4 | Windows | Mac | Dinamik |
-| Ctrl+Alt+F5 | değiştir | aynı | Dinamik |
-| Ctrl+Alt+F6 | aynı | değiştir | Dinamik |
-| Ctrl+Alt+F7 | değiştir | değiştir | Dinamik |
-| Ctrl+Alt+F11 | — | — | Windows |
-| Ctrl+Alt+F12 | — | — | Mac |
+| Ctrl+Alt+F3 | Windows | Mac | follows the cursor |
+| Ctrl+Alt+F4 | Mac | Windows | follows the cursor |
+| Ctrl+Alt+F5 | – | switch | follows the cursor |
+| Ctrl+Alt+F6 | switch | – | follows the cursor |
+| Ctrl+Alt+F7 | switch | switch | follows the cursor |
+| Ctrl+Alt+F11 | – | – | Windows (emergency key, always works) |
+| Ctrl+Alt+F12 | – | – | Mac |
 
-**Dinamik:** iki monitör aynı bilgisayardaysa kontrol oraya geçer. Karışık
-düzende cursor bulunduğu *fiziksel monitörde* kalır ve kontrol o monitörün yeni
-kaynağına geçer; o monitör artık görünür değilse en yakın görünür monitöre
-taşınır.
+With one or three+ monitors, F5… toggle each monitor. Everything is editable in
+the panel (Hotkeys tab) or in `config.toml` (`[[hotkey]]`, including mouse
+buttons such as `XButton2`).
 
-Klavye Windows'a bağlı olduğundan kısayollar Mac kontroldeyken de aynen
-çalışır (Windows'ta yakalanır, Mac'e iletilmez). MacBook klavyesinden de aynı
-kısayollar çalışır. Özelleştirme örnekleri:
+## What it does not do (yet)
 
-```toml
-[[hotkey]]
-keys = "XButton2"          # fare ileri tuşu
-control = "mac"
+- **Linux** and **more than two computers** are not supported. Deskflow,
+  Input Leap and Lan Mouse do this today. Help wanted: see the
+  [good first issues](https://github.com/edaaoneerr/monkvm/labels/good%20first%20issue).
+- The keyboard and mouse must be on the **Windows** PC.
+- **Input switching needs DDC/CI.** Without it (some TVs, some docks, DDC
+  turned off in the monitor menu) monkvm still works as a regular software KVM:
+  switch the monitor with its own button and the cursor follows; monitor
+  hotkeys just do nothing. See [Compatibility](docs/COMPATIBILITY.md).
+- No file drag and drop between computers (Deskflow has it on some platforms).
+- Builds are not code-signed on Windows yet.
 
-[[hotkey]]
-keys = "F13"               # makro tuşu
-sources = { LG = "toggle" }
-control = "dynamic"
+## Configuration
+
+`%APPDATA%\monkvm\config.toml` (Windows) and
+`~/Library/Application Support/monkvm/config.toml` (Mac). The panel covers the
+common settings; the file documents the rest (pointer speed, scroll, edge
+threshold, key remaps, audio buffer, …). A complete worked example of a
+two-monitor setup lives in `Config::reference_setup()` in
+[`crates/core/src/config.rs`](crates/core/src/config.rs).
+
+Command line (Windows): `monkvm.exe --diag`, `--switch <monitor> win|mac`,
+`--print-key`, `--install-task`. Mac: `monkvm-mac --diag`, `--set-key`, `--set-host`.
+
+## Building
+
+```sh
+cargo test -p monkvm-core                 # logic tests, any OS
+cargo build --release -p monkvm-win       # on Windows -> target/release/monkvm.exe
+cargo build --release -p monkvm-mac       # on macOS (see .github/workflows/build.yml for the .app bundle)
 ```
 
-## Monitör giriş değiştirme
+| Path | What |
+|---|---|
+| `crates/core` | Monitor model and routing, config, protocol, encryption, key maps (platform independent, unit tested) |
+| `crates/win` → `monkvm.exe` | Windows host: input hooks, DDC/CI + NVAPI, tray, panel (WebView2), audio, updater |
+| `crates/mac` → `monkvm.app` | macOS agent: event injection, menu bar, panel (WKWebView), audio, virtual mic |
+| `packaging/ui/panel.html` | The panel UI shared by both platforms |
 
-Doğrulanmış değerler değiştirilmeden kullanılır:
+## License
 
-* LG: NVAPI I2C, VCP `0xF4`, kaynak adresi `0x50`: Windows=208, Mac=144
-  (winddc `input-alt` ile bayt bayt aynı çerçeve).
-* ASUS: DDC/CI VCP `0x60`: Windows=18, Mac=15.
-
-Her monitör için yedek yöntem olarak mevcut `winddc.exe` komutu tanımlıdır;
-`--display` numarası sabit değildir, her seferinde EDID'den bulunur.
-Test için: `monkvm.exe --switch LG mac`, `monkvm.exe --diag`.
-
-## Sorun giderme
-
-* Kayıtlar: `%APPDATA%\monkvm\log.txt`, Mac'te `~/Library/Application Support/monkvm/log.txt`.
-* Tepsi → *Teşhis raporu*: ekranlar, DDC okumaları, CPU/RAM, gecikme (RTT), sayaçlar.
-* Acil durum: Ctrl+Alt+F11 her durumda klavye/fareyi Windows'a döndürür (ağa
-  veya başka bir iş parçacığına bağlı değildir). Bağlantı koparsa otomatik olarak
-  Windows'a döner.
+[MIT](LICENSE). The macOS virtual microphone is built with
+[libASPL](https://github.com/gavv/libASPL) (MIT).

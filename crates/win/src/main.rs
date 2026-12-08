@@ -40,7 +40,7 @@ mod tray;
 mod update;
 
 #[cfg(windows)]
-pub use app::{quit, reload_config, save_state};
+pub use app::{detected_config, quit, reload_config, save_state};
 
 #[cfg(windows)]
 mod app {
@@ -85,6 +85,66 @@ mod app {
                 }
             }
         }
+    }
+
+    /// A configuration built from the monitors Windows sees now.  `keep`:
+    /// network/audio/input settings to carry over (re-detection).
+    pub fn detected_config(keep: Option<&Config>) -> Config {
+        let ds = crate::displays::enumerate();
+        let found: Vec<_> = ds
+            .iter()
+            .filter(|d| !d.os.key.starts_with("GDI:"))
+            .map(|d| {
+                let p = if d.os.builtin { Default::default() } else { crate::ddc::probe(d) };
+                monkvm_core::config::DetectedMonitor {
+                    key: d.os.key.clone(),
+                    friendly: d.os.name.clone(),
+                    x: d.os.rect.x,
+                    y: d.os.rect.y,
+                    w: d.os.rect.w,
+                    h: d.os.rect.h,
+                    builtin: d.os.builtin,
+                    primary: d.os.rect.x == 0.0 && d.os.rect.y == 0.0,
+                    input: p.current,
+                    inputs: p.inputs,
+                }
+            })
+            .collect();
+        let mut c = Config::from_detected(&found);
+        if let Some(k) = keep {
+            c.network = k.network.clone();
+            c.input = k.input.clone();
+            c.audio = k.audio.clone();
+            c.windows = k.windows.clone();
+            c.detect = k.detect.clone();
+            c.layout_editor = k.layout_editor.clone();
+            let primary = c.mac.primary.clone();
+            c.mac = k.mac.clone();
+            c.mac.primary = primary;
+        }
+        c
+    }
+
+    /// Older configs (and blank ones) have no `mac.primary`: remember the
+    /// monitor that is Windows' main display now, but only while every
+    /// configured monitor is visible (otherwise "main" is just the survivor).
+    fn learn_primary(mut cfg: Config, path: &std::path::Path) -> Config {
+        let ext: Vec<_> = cfg.monitors.iter().filter(|m| m.fixed.is_none()).collect();
+        if !cfg.mac.primary.is_empty() || ext.len() < 2 {
+            return cfg;
+        }
+        let ds = crate::displays::enumerate();
+        if !ext.iter().all(|m| ds.iter().any(|d| monkvm_core::edid::key_matches(&m.id, &d.os.key))) {
+            return cfg;
+        }
+        let Some(main) = ds.iter().find(|d| d.os.rect.x == 0.0 && d.os.rect.y == 0.0) else { return cfg };
+        let Some(m) = ext.iter().find(|m| monkvm_core::edid::key_matches(&m.id, &main.os.key)) else { return cfg };
+        cfg.mac.primary = m.id.clone();
+        info!("main display remembered: {} ({})", m.name, m.id);
+        if let Err(e) = cfg.save(path) {
+            warn!("save: {e}");
+        }
+        cfg
     }
 
     pub fn reload_config(sh: &Arc<Shared>) {
@@ -169,6 +229,13 @@ mod app {
         if !args.is_empty() {
             attach_console();
         }
+        if !cfg_path.exists() {
+            let c = detected_config(None);
+            match c.save(&cfg_path) {
+                Ok(()) => info!("first start: config created for {} monitor(s)", c.monitors.len()),
+                Err(e) => warn!("first start: {e}"),
+            }
+        }
         let cfg = match Config::load_or_create(&cfg_path, true) {
             Ok(c) => c,
             Err(e) => {
@@ -241,6 +308,7 @@ mod app {
                 return;
             }
         }
+        let cfg = learn_primary(cfg, &cfg_path);
         crate::mute::init(dir.clone());
         info!("monkvm {} starting, config {}", monkvm_core::VERSION, cfg_path.display());
         let (bindings, errs) = cfg.bindings();

@@ -27,6 +27,7 @@ static CLOSE_GEN: AtomicU64 = AtomicU64::new(0);
 /// Last state JSON from Windows (None = not connected).
 static REMOTE: Mutex<Option<serde_json::Value>> = Mutex::new(None);
 static MIC_NOTE: Mutex<Option<String>> = Mutex::new(None);
+static MANUAL_ERR: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn is_open() -> bool {
     OPEN.load(Ordering::Relaxed)
@@ -204,6 +205,9 @@ pub unsafe fn render() {
     v["found"] = crate::pairing::found();
     v["need_pairing"] = (!st.connected).into();
     v["mic_driver"] = crate::audio::mic_driver_installed().into();
+    v["prefs"] = serde_json::to_value(monkvm_core::prefs::load(&agent::get().dir)).unwrap_or_default();
+    v["host"] = agent::get().cfg.network.host.clone().into();
+    v["manual_error"] = MANUAL_ERR.lock().unwrap().clone().into();
     if let Some(n) = MIC_NOTE.lock().unwrap().clone() {
         v["audio"]["note"] = n.into();
     }
@@ -236,13 +240,40 @@ extern "C" fn on_script(_this: Id, _cmd: Sel, _ucc: Id, message: Id) {
                 render();
             }
             "discover" => crate::pairing::discover(),
+            "ui_pref" => {
+                monkvm_core::prefs::update(&a.dir, v["lang"].as_str(), v["theme"].as_str());
+                render();
+            }
+            "manual_connect" => {
+                // Without pairing: the Windows address typed in the panel and
+                // the key copied on Windows (Settings > Copy pairing key).
+                let host = v["host"].as_str().unwrap_or("").trim().to_string();
+                let host = if host.is_empty() || host.contains(':') { host } else { format!("{host}:{}", monkvm_core::DEFAULT_PORT) };
+                let key = crate::clipboard::get().map(|k| monkvm_core::net::clean_key(&k)).unwrap_or_default();
+                let err = if host.is_empty() {
+                    Some("Windows IP?".to_string())
+                } else if let Err(e) = monkvm_core::net::parse_key(&key) {
+                    Some(format!("key: {e}"))
+                } else {
+                    None
+                };
+                match &err {
+                    Some(e) => warn!("manual connect: {e}"),
+                    None => {
+                        info!("manual connect to {host}");
+                        agent::set_network(host, key);
+                    }
+                }
+                *MANUAL_ERR.lock().unwrap() = err;
+                render();
+            }
             "install_mic" => {
-                *MIC_NOTE.lock().unwrap() = Some("Sanal mikrofon kuruluyor…".into());
+                *MIC_NOTE.lock().unwrap() = Some(monkvm_core::prefs::pick(crate::ui::turkish(), "Installing the virtual microphone…", "Sanal mikrofon kuruluyor…").into());
                 render();
                 crate::audio::install_mic_driver(|r| {
                     *MIC_NOTE.lock().unwrap() = match r {
                         Ok(()) => None,
-                        Err(e) => Some(format!("Kurulamadı: {e}")),
+                        Err(e) => Some(format!("{}: {e}", monkvm_core::prefs::pick(crate::ui::turkish(), "Could not install", "Kurulamadı"))),
                     };
                     on_main(Box::new(|| render()));
                 });

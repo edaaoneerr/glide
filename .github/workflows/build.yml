@@ -7,12 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: "Publish as a GitHub release (in-app updates pick it up)"
+        description: "Publish this build as a GitHub release (Windows in-app updates pick it up)"
         type: boolean
-        default: true
+        default: false
 
+# Versions: a tag vX.Y.Z builds X.Y.Z.  Other builds are <VERSION_BASE>.<run
+# number> (repository variable VERSION_BASE, default 0.1).  Only tags and a
+# manual run with "release" checked publish a release: pushes to main do not,
+# so merging never updates anyone's installed copy by itself.
 env:
-  MONKVM_VERSION: 0.1.${{ github.run_number }}
+  MONKVM_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('{0}.{1}', vars.VERSION_BASE || '0.1', github.run_number) }}
 
 jobs:
   core-tests:
@@ -135,7 +139,7 @@ jobs:
           path: dist/monkvm-mac.zip
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release) || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release)
     needs: [core-tests, windows, macos]
     runs-on: ubuntu-latest
     permissions:
@@ -144,10 +148,22 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
-      - name: Publish release v${{ env.MONKVM_VERSION }}
+      - uses: actions/checkout@v4
+        with:
+          path: src
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$MONKVM_VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "monkvm $MONKVM_VERSION" --notes "Build ${{ github.run_number }} from ${{ github.ref_name }} @ ${GITHUB_SHA::7}" \
-            dist/monkvm-windows/monkvm.exe dist/monkvm-macos/monkvm-mac.zip
+          V="${MONKVM_VERSION#v}"
+          NOTES="src/packaging/release-notes.md"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            # The tag already exists: attach the binaries to it.
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "monkvm $V" --notes-file "$NOTES" --generate-notes \
+              dist/monkvm-windows/monkvm.exe dist/monkvm-macos/monkvm-mac.zip
+          else
+            gh release create "v$V" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "monkvm $V" --notes "Build ${{ github.run_number }} from ${{ github.ref_name }} @ ${GITHUB_SHA::7}" \
+              dist/monkvm-windows/monkvm.exe dist/monkvm-macos/monkvm-mac.zip
+          fi

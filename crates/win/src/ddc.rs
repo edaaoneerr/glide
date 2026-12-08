@@ -68,6 +68,50 @@ pub fn ddc_get(d: &WinDisplay, vcp: u8) -> Option<u16> {
     })
 }
 
+/// DDC/CI capabilities string (slow: 0.5-2 s; only on request).
+pub fn capabilities(d: &WinDisplay) -> Option<String> {
+    with_physical(d, |h| unsafe {
+        for _ in 0..2 {
+            let mut n = 0u32;
+            if GetCapabilitiesStringLength(h as _, &mut n) != 0 && n > 0 {
+                let mut buf = vec![0u8; n as usize + 1];
+                if CapabilitiesRequestAndCapabilitiesReply(h as _, buf.as_mut_ptr(), n) != 0 {
+                    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                    return Some(String::from_utf8_lossy(&buf[..end]).into_owned());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        None
+    })
+}
+
+/// What a probe found on a monitor: current input and the inputs it lists.
+#[derive(Clone, Debug, Default)]
+pub struct Probe {
+    pub current: Option<u16>,
+    pub inputs: Vec<u16>,
+}
+
+/// Probe results by EDID key (filled on first start and from the panel).
+static PROBES: std::sync::Mutex<Vec<(String, Probe)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn probe(d: &WinDisplay) -> Probe {
+    let p = Probe {
+        current: ddc_get(d, 0x60),
+        inputs: capabilities(d).map(|c| monkvm_core::config::parse_input_caps(&c)).unwrap_or_default(),
+    };
+    info!("probe {}: input {:?}, inputs {:?}", d.os.key, p.current, p.inputs);
+    let mut all = PROBES.lock().unwrap();
+    all.retain(|(k, _)| k != &d.os.key);
+    all.push((d.os.key.clone(), p.clone()));
+    p
+}
+
+pub fn probed(key: &str) -> Option<Probe> {
+    PROBES.lock().unwrap().iter().find(|(k, _)| k == key).map(|(_, p)| p.clone())
+}
+
 // ---------------------------------------------------------------- NVAPI ----
 
 #[repr(C)]

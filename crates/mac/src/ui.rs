@@ -1,6 +1,7 @@
 //! Menu bar item, Carbon hotkeys, display reconfiguration callback, confine
 //! tap and App Nap opt-out.  Everything here runs on the main thread.
 
+use monkvm_core::prefs::pick;
 use crate::agent;
 use crate::ffi::*;
 use monkvm_core::hotkey::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
@@ -110,37 +111,48 @@ unsafe fn add_sep(menu: Id) {
     msg!((); menu, "addItem:", s => Id);
 }
 
+/// Native menu language: panel setting, else the first preferred macOS language.
+pub fn turkish() -> bool {
+    let sys = unsafe {
+        let langs = msg!(Id; class("NSLocale"), "preferredLanguages");
+        let first = if langs.is_null() { std::ptr::null_mut() } else { msg!(Id; langs, "firstObject") };
+        from_nsstring(first).map(|l| l.to_ascii_lowercase().starts_with("tr")).unwrap_or(false)
+    };
+    monkvm_core::prefs::turkish(&agent::get().dir, sys)
+}
+
 unsafe extern "C" fn menu_needs_update(_this: Id, _cmd: Sel, menu: Id) {
     msg!((); menu, "removeAllItems");
     let a = agent::get();
     let st = a.status.lock().unwrap().clone();
+    let tr = turkish();
     let conn = if st.connected {
-        format!("Windows'a bağlı ({})", a.cfg.network.host)
+        format!("{} ({})", pick(tr, "Connected to Windows", "Windows'a bağlı"), a.cfg.network.host)
     } else {
-        format!("Bağlı değil ({})", a.cfg.network.host)
+        format!("{} ({})", pick(tr, "Not connected", "Bağlı değil"), a.cfg.network.host)
     };
     add_item(menu, &conn, 0, false, false);
-    add_item(menu, if st.control_here { "Klavye/fare: Mac" } else { "Klavye/fare: Windows" }, 0, false, false);
+    add_item(menu, if st.control_here { pick(tr, "Keyboard/mouse: Mac", "Klavye/fare: Mac") } else { pick(tr, "Keyboard/mouse: Windows", "Klavye/fare: Windows") }, 0, false, false);
     if let Some(e) = &st.error {
         add_item(menu, e, 0, false, false);
     }
     if !accessibility_ok(false) {
-        add_item(menu, "⚠ Erişilebilirlik izni gerekli", TAG_PERMS, true, false);
+        add_item(menu, pick(tr, "⚠ Accessibility permission needed", "⚠ Erişilebilirlik izni gerekli"), TAG_PERMS, true, false);
     }
     add_sep(menu);
     for (i, (label, _, _)) in st.hotkeys.iter().enumerate() {
         add_item(menu, label, TAG_HOTKEY0 + i as isize, st.connected, false);
     }
     add_sep(menu);
-    add_item(menu, "Mac sesini kulaklıkta çal", TAG_AUDIO_OUT, st.connected, st.audio.out_to_mac);
-    add_item(menu, "Kulaklık mikrofonunu Mac'te kullan", TAG_AUDIO_MIC, st.connected, st.audio.mic_to_mac);
+    add_item(menu, pick(tr, "Play Mac sound in the headset", "Mac sesini kulaklıkta çal"), TAG_AUDIO_OUT, st.connected, st.audio.out_to_mac);
+    add_item(menu, pick(tr, "Use the headset microphone on the Mac", "Kulaklık mikrofonunu Mac'te kullan"), TAG_AUDIO_MIC, st.connected, st.audio.mic_to_mac);
     add_sep(menu);
-    add_item(menu, "Ayar dosyasını aç", TAG_CONFIG, true, false);
-    add_item(menu, "Kayıtları aç", TAG_LOGS, true, false);
-    add_item(menu, "İzinleri kontrol et", TAG_PERMS, true, false);
-    add_item(menu, "Oturum açılışında başlat", TAG_LOGIN, true, crate::login_item_enabled());
+    add_item(menu, pick(tr, "Open config file", "Ayar dosyasını aç"), TAG_CONFIG, true, false);
+    add_item(menu, pick(tr, "Open logs", "Kayıtları aç"), TAG_LOGS, true, false);
+    add_item(menu, pick(tr, "Check permissions", "İzinleri kontrol et"), TAG_PERMS, true, false);
+    add_item(menu, pick(tr, "Start at login", "Oturum açılışında başlat"), TAG_LOGIN, true, crate::login_item_enabled());
     add_sep(menu);
-    add_item(menu, "Çıkış", TAG_QUIT, true, false);
+    add_item(menu, pick(tr, "Quit", "Çıkış"), TAG_QUIT, true, false);
 }
 
 unsafe extern "C" fn item_clicked(_this: Id, _cmd: Sel, item: Id) {

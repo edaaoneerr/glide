@@ -81,11 +81,13 @@ pub fn refresh_displays(send_now: bool) {
     let a = get();
     let want = {
         let inj = a.inj.lock().unwrap();
-        let ds: Vec<_> = displays::enumerate().into_iter().map(|d| d.os).collect();
+        let all = displays::enumerate();
+        let primary = configured_primary(&all);
+        let ds: Vec<_> = all.into_iter().map(|d| d.os).collect();
         if a.cfg.mac.primary_follows {
-            crate::winmove::desired_primary(&a.cfg.mac.primary, &inj.visible, &ds)
+            crate::winmove::desired_primary(&primary, &inj.visible, &ds)
         } else {
-            a.cfg.mac.primary.clone()
+            primary
         }
     };
     if displays::ensure_primary(&want) {
@@ -100,6 +102,36 @@ pub fn refresh_displays(send_now: bool) {
     if send_now {
         send(AgentMsg::Displays { displays: ds });
     }
+}
+
+static LEARNED_PRIMARY: Mutex<Option<String>> = Mutex::new(None);
+
+/// `mac.primary`, or (when empty) the display that is main while the Mac
+/// sees two or more external monitors, remembered once in config.toml.
+fn configured_primary(all: &[displays::MacDisplay]) -> String {
+    let a = get();
+    if !a.cfg.mac.primary.is_empty() {
+        return a.cfg.mac.primary.clone();
+    }
+    let mut learned = LEARNED_PRIMARY.lock().unwrap();
+    if let Some(p) = learned.as_ref() {
+        return p.clone();
+    }
+    let ext: Vec<_> = all.iter().filter(|d| !d.os.builtin).collect();
+    if ext.len() < 2 {
+        return String::new();
+    }
+    let main = unsafe { crate::ffi::CGMainDisplayID() };
+    let Some(m) = ext.iter().find(|d| d.id == main) else { return String::new() };
+    let key = m.os.key.clone();
+    info!("main display remembered: {key}");
+    let mut cfg = Config::load(&a.cfg_path).unwrap_or_else(|_| a.cfg.clone());
+    cfg.mac.primary = key.clone();
+    if let Err(e) = cfg.save(&a.cfg_path) {
+        warn!("saving main display: {e}");
+    }
+    *learned = Some(key.clone());
+    key
 }
 
 fn update_confine() {

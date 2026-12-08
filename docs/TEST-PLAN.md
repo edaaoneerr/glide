@@ -64,3 +64,19 @@ Hepsi ⏳ — **henüz yapılmadı**, başarılı sayılmaz.
 - [ ] FPS, 1% low, frametime
 - [ ] CPU, GPU, RAM, VRAM, ağ
 - [ ] Input latency (NVIDIA Reflex analyzer veya LDAT varsa)
+
+## Open source branch (generic setup, new panel) — ⏳ not tested on hardware yet
+
+Existing install (config.toml already there) must behave exactly as before:
+- [ ] Update from v0.1.25: monitors, hotkeys, LG/ASUS switching unchanged
+- [ ] Windows `config.toml` and Mac `config.toml` still contain `primary = "..."` (if it was missing, it is learned once while both monitors are visible)
+- [ ] Panel: four tabs, settings no longer overlap the headset buttons
+- [ ] Monitors tab: IDs listed one under another; dragging a monitor saves x/y and crossing follows the new layout
+- [ ] Hotkeys tab: record keys, change actions, add, delete
+- [ ] Language EN/TR and theme light/dark on both panels and native menus
+- [ ] Mac: Connect by address (IP + pasted key) without Terminal
+
+Fresh install (rename/move `%APPDATA%\monkvm` aside first):
+- [ ] First start creates monitors from what Windows sees (names, layout, current input)
+- [ ] Read monitor inputs lists the inputs; picking the Mac input makes switching work
+- [ ] LG gets the alternate protocol automatically

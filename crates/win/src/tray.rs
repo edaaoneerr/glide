@@ -1,6 +1,7 @@
 //! Tray icon + menu, clipboard listener, display/power notifications.
 //! Runs on its own thread so a modal menu never stalls the input thread.
 
+use monkvm_core::prefs::pick;
 use crate::shared::*;
 use monkvm_core::layout::Computer;
 use monkvm_core::{info, warn};
@@ -41,6 +42,7 @@ const ID_AUTOSTART: usize = 107;
 const ID_QUIT: usize = 108;
 const ID_AUDIO_OUT: usize = 109;
 const ID_AUDIO_MIC: usize = 110;
+const ID_PANEL: usize = 111;
 const ID_HOTKEY0: usize = 200;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -156,9 +158,10 @@ pub fn status_line(sh: &Shared) -> String {
         .map(|(i, m)| format!("{}: {}", m.name, w.sources[i].map(|c| c.name()).unwrap_or("?")))
         .collect();
     drop(w);
-    let conn = if sh.connected() { "Mac bağlı" } else { "Mac bağlı değil" };
+    let tr = turkish(sh);
+    let conn = if sh.connected() { pick(tr, "Mac connected", "Mac bağlı") } else { pick(tr, "Mac not connected", "Mac bağlı değil") };
     let err = sh.last_error.lock().unwrap().clone().map(|e| format!(" | {e}")).unwrap_or_default();
-    format!("monkvm | {} | Kontrol: {} | {conn}{err}", mons.join(", "), sh.control().name())
+    format!("monkvm | {} | {}: {} | {conn}{err}", mons.join(", "), pick(tr, "Control", "Kontrol"), sh.control().name())
 }
 
 unsafe fn update_icon(hwnd: HWND) {
@@ -170,6 +173,7 @@ unsafe fn update_icon(hwnd: HWND) {
 
 unsafe fn menu(hwnd: HWND) {
     let Some(sh) = SHARED.get() else { return };
+    let tr = turkish(sh);
     let m = CreatePopupMenu();
     let add = |id: usize, text: &str, flags: u32| {
         AppendMenuW(m, MF_STRING | flags, id, wide(text).as_ptr());
@@ -190,20 +194,21 @@ unsafe fn menu(hwnd: HWND) {
     {
         let a = sh.cfg.read().unwrap().audio.clone();
         let flags = if sh.connected() { 0 } else { MF_GRAYED };
-        add(ID_AUDIO_OUT, "Kulaklıkta Mac sesini çal", flags | if a.output != "win" { MF_CHECKED } else { 0 });
-        add(ID_AUDIO_MIC, "Mikrofonu Mac'e ver", flags | if a.mic == "mac" { MF_CHECKED } else { 0 });
+        add(ID_AUDIO_OUT, pick(tr, "Play Mac sound in the headset", "Kulaklıkta Mac sesini çal"), flags | if a.output != "win" { MF_CHECKED } else { 0 });
+        add(ID_AUDIO_MIC, pick(tr, "Give the microphone to the Mac", "Mikrofonu Mac'e ver"), flags | if a.mic == "mac" { MF_CHECKED } else { 0 });
     }
     AppendMenuW(m, MF_SEPARATOR, 0, null());
-    add(ID_DETECT, "Monitör girişlerini algıla", 0);
-    add(ID_EDITOR, "Fiziksel yerleşimi düzenle…", 0);
-    add(ID_CONFIG, "Ayar dosyasını aç", 0);
-    add(ID_RELOAD, "Ayarları yeniden yükle", 0);
-    add(ID_COPYKEY, "Eşleştirme anahtarını kopyala", 0);
-    add(ID_DIAG, "Teşhis raporu oluştur", 0);
-    add(ID_LOGS, "Kayıtları aç", 0);
-    add(ID_AUTOSTART, "Windows açılışında başlat", if crate::autostart::enabled() { MF_CHECKED } else { 0 });
+    add(ID_PANEL, pick(tr, "Open panel", "Paneli aç"), 0);
+    add(ID_DETECT, pick(tr, "Read monitor inputs", "Monitör girişlerini algıla"), 0);
+    add(ID_EDITOR, pick(tr, "Edit physical layout (browser)…", "Fiziksel yerleşimi düzenle (tarayıcı)…"), 0);
+    add(ID_CONFIG, pick(tr, "Open config file", "Ayar dosyasını aç"), 0);
+    add(ID_RELOAD, pick(tr, "Reload config", "Ayarları yeniden yükle"), 0);
+    add(ID_COPYKEY, pick(tr, "Copy pairing key", "Eşleştirme anahtarını kopyala"), 0);
+    add(ID_DIAG, pick(tr, "Diagnostics report", "Teşhis raporu oluştur"), 0);
+    add(ID_LOGS, pick(tr, "Open logs", "Kayıtları aç"), 0);
+    add(ID_AUTOSTART, pick(tr, "Start with Windows", "Windows açılışında başlat"), if crate::autostart::enabled() { MF_CHECKED } else { 0 });
     AppendMenuW(m, MF_SEPARATOR, 0, null());
-    add(ID_QUIT, "Çıkış", 0);
+    add(ID_QUIT, pick(tr, "Quit", "Çıkış"), 0);
     let mut p = POINT { x: 0, y: 0 };
     GetCursorPos(&mut p);
     SetForegroundWindow(hwnd);
@@ -213,8 +218,15 @@ unsafe fn menu(hwnd: HWND) {
     on_command(sh, cmd as usize);
 }
 
+/// Native menus in Turkish?  (Panel setting, else the Windows UI language.)
+pub fn turkish(sh: &Shared) -> bool {
+    let sys = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3FF == 0x1F;
+    monkvm_core::prefs::turkish(&sh.dir, sys)
+}
+
 pub fn describe(sh: &Shared, a: &monkvm_core::config::Action) -> String {
     use monkvm_core::layout::{ControlSpec, SourceOp};
+    let tr = turkish(sh);
     let w = sh.world.lock().unwrap();
     let mut parts: Vec<String> = a
         .sources
@@ -223,14 +235,14 @@ pub fn describe(sh: &Shared, a: &monkvm_core::config::Action) -> String {
             let n = &w.monitors[*i].name;
             match op {
                 SourceOp::Set(c) => Some(format!("{n}→{}", c.name())),
-                SourceOp::Toggle => Some(format!("{n} değiştir")),
+                SourceOp::Toggle => Some(format!("{n} {}", pick(tr, "switch", "değiştir"))),
                 SourceOp::Keep => None,
             }
         })
         .collect();
     match a.control {
-        ControlSpec::Win => parts.push("klavye/fare→Windows".into()),
-        ControlSpec::Mac => parts.push("klavye/fare→Mac".into()),
+        ControlSpec::Win => parts.push(pick(tr, "keyboard/mouse→Windows", "klavye/fare→Windows").into()),
+        ControlSpec::Mac => parts.push(pick(tr, "keyboard/mouse→Mac", "klavye/fare→Mac").into()),
         _ => {}
     }
     parts.join(", ")
@@ -239,6 +251,7 @@ pub fn describe(sh: &Shared, a: &monkvm_core::config::Action) -> String {
 fn on_command(sh: &Arc<Shared>, id: usize) {
     match id {
         0 => {}
+        ID_PANEL => crate::panel::show(sh),
         ID_DETECT => sh.event(Event::DetectSources),
         ID_EDITOR => crate::editor::open(sh),
         ID_CONFIG => open_path(&sh.cfg_path.to_string_lossy()),

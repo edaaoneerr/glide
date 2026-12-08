@@ -535,18 +535,36 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
                 "win_id": win.clone().unwrap_or_else(|| ids.first().unwrap_or(&"").to_string()),
                 "mac_id": mac.clone().unwrap_or_else(|| ids.get(1).unwrap_or(&"").to_string()),
                 "win_seen": win.is_some(), "mac_seen": mac.is_some(),
+                "fixed": cfg.monitors.get(i).and_then(|c| c.fixed.clone()),
+                "win_input": cfg.monitor_input(i, "win"),
+                "mac_input": cfg.monitor_input(i, "mac"),
+                "special": cfg.monitors.get(i).map(|c| c.switches.iter().any(|s| s.method != "ddc" || s.vcp != 0x60)).unwrap_or(false),
+                "inputs": win.as_deref().and_then(crate::ddc::probed).map(|p| {
+                    let mut v = p.inputs.clone();
+                    if let Some(c) = p.current { if !v.iter().any(|&x| x & 0xFF == c & 0xFF) { v.push(c); } }
+                    v
+                }).unwrap_or_default(),
+                "probing": PROBING.load(Ordering::Relaxed),
             })
         })
         .collect();
     drop(w);
-    let hotkeys: Vec<_> = shared
-        .bindings
-        .read()
-        .unwrap()
+    let binds = shared.bindings.read().unwrap();
+    let hotkeys: Vec<_> = cfg
+        .hotkeys
         .iter()
         .enumerate()
-        .map(|(i, b)| json!({ "index": i, "keys": b.action.label, "desc": crate::tray::describe(shared, &b.action) }))
+        .map(|(i, h)| {
+            let b = binds.iter().position(|b| b.action.label == h.keys);
+            json!({
+                "index": i, "keys": h.keys, "sources": h.sources, "control": h.control,
+                "audio_output": h.audio_output, "audio_mic": h.audio_mic,
+                "bind": b, "local": false,
+                "desc": b.map(|b| crate::tray::describe(shared, &binds[b].action)).unwrap_or_default(),
+            })
+        })
         .collect();
+    drop(binds);
     let peer = shared.peer.lock().unwrap().clone();
     let rtt = shared.stats.last_rtt_us.load(Ordering::Relaxed) as f64 / 1000.0;
     let pairing = crate::net_host::pairing_state();
@@ -565,7 +583,30 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
         "win_name": std::env::var("COMPUTERNAME").unwrap_or_default(),
         "pairing": pairing,
         "error": shared.last_error.lock().unwrap().clone(),
+        "prefs": monkvm_core::prefs::load(&shared.dir),
     })
+}
+
+/// A DDC probe from the panel is running.
+static PROBING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Change config.toml from the panel and apply it.
+fn edit_cfg(shared: &Arc<Shared>, f: impl FnOnce(&mut monkvm_core::config::Config) -> Result<(), String>) {
+    {
+        let mut cfg = shared.cfg.write().unwrap();
+        let mut c = cfg.clone();
+        if let Err(e) = f(&mut c) {
+            shared.set_error(Some(e));
+            return;
+        }
+        if let Err(e) = c.save(&shared.cfg_path) {
+            warn!("save: {e}");
+            shared.set_error(Some(e));
+            return;
+        }
+        *cfg = c;
+    }
+    crate::reload_config(shared);
 }
 
 static MAC_PANEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -613,31 +654,145 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
             crate::audio::set_route_mode(shared, o, m, v["output"].as_str());
         }
         "run" => {
-            if let Some(i) = v["index"].as_u64() {
-                shared.event(Event::Hotkey(i as usize));
+            let Some(i) = v["index"].as_u64() else { return };
+            let keys = shared.cfg.read().unwrap().hotkeys.get(i as usize).map(|h| h.keys.clone());
+            let b = keys.and_then(|k| shared.bindings.read().unwrap().iter().position(|b| b.action.label == k));
+            if let Some(b) = b {
+                shared.event(Event::Hotkey(b));
             }
         }
         "hotkey_set" => {
             let (Some(i), Some(keys)) = (v["index"].as_u64(), v["keys"].as_str()) else { return };
             if let Err(e) = monkvm_core::hotkey::Hotkey::parse(keys) {
-                shared.set_error(Some(format!("Kısayol: {e}")));
+                shared.set_error(Some(format!("Hotkey: {e}")));
                 return;
             }
-            {
-                let mut cfg = shared.cfg.write().unwrap();
-                let Some(h) = cfg.hotkeys.get_mut(i as usize) else { return };
+            edit_cfg(shared, |c| {
+                let h = c.hotkeys.get_mut(i as usize).ok_or("no such hotkey")?;
                 info!("hotkey {} -> {keys}", h.keys);
                 h.keys = keys.to_string();
-                if let Err(e) = cfg.save(&shared.cfg_path) {
-                    warn!("save: {e}");
-                    return;
+                Ok(())
+            });
+        }
+        "hotkey_edit" => {
+            let Some(i) = v["index"].as_u64() else { return };
+            edit_cfg(shared, |c| {
+                let names: Vec<String> = c.monitors.iter().map(|m| m.name.clone()).collect();
+                let h = c.hotkeys.get_mut(i as usize).ok_or("no such hotkey")?;
+                if let Some(src) = v["sources"].as_object() {
+                    h.sources.clear();
+                    for (k, op) in src {
+                        let op = op.as_str().unwrap_or("keep");
+                        if op != "keep" && names.iter().any(|n| n == k) {
+                            h.sources.insert(k.clone(), op.to_string());
+                        }
+                    }
                 }
+                if let Some(ctl) = v["control"].as_str() {
+                    h.control = ctl.to_string();
+                }
+                if let Some(a) = v["audio_output"].as_str() {
+                    h.audio_output = if a == "keep" { String::new() } else { a.to_string() };
+                }
+                if let Some(a) = v["audio_mic"].as_str() {
+                    h.audio_mic = if a == "keep" { String::new() } else { a.to_string() };
+                }
+                Ok(())
+            });
+        }
+        "hotkey_add" => edit_cfg(shared, |c| {
+            let used: Vec<String> = c.hotkeys.iter().map(|h| h.keys.to_ascii_lowercase()).collect();
+            let keys = (1..=24)
+                .map(|n| format!("Ctrl+Alt+F{n}"))
+                .chain((1..=9).map(|n| format!("Ctrl+Alt+{n}")))
+                .find(|k| !used.contains(&k.to_ascii_lowercase()))
+                .ok_or("no free hotkey")?;
+            c.hotkeys.push(monkvm_core::config::HotkeyCfg {
+                keys,
+                sources: Default::default(),
+                control: "dynamic".into(),
+                audio_output: String::new(),
+                audio_mic: String::new(),
+            });
+            Ok(())
+        }),
+        "hotkey_del" => {
+            let Some(i) = v["index"].as_u64() else { return };
+            edit_cfg(shared, |c| {
+                if (i as usize) < c.hotkeys.len() {
+                    c.hotkeys.remove(i as usize);
+                }
+                Ok(())
+            });
+        }
+        "mon_move" => {
+            let (Some(i), Some(x), Some(y)) = (v["mon"].as_u64(), v["x"].as_f64(), v["y"].as_f64()) else { return };
+            edit_cfg(shared, |c| {
+                let m = c.monitors.get_mut(i as usize).ok_or("no such monitor")?;
+                m.x = x.round();
+                m.y = y.round();
+                // keep the layout anchored at 0,0
+                let minx = c.monitors.iter().map(|m| m.x).fold(f64::INFINITY, f64::min);
+                let miny = c.monitors.iter().map(|m| m.y).fold(f64::INFINITY, f64::min);
+                for m in &mut c.monitors {
+                    m.x -= minx;
+                    m.y -= miny;
+                }
+                Ok(())
+            });
+        }
+        "mon_input" => {
+            let (Some(i), Some(to), Some(val)) = (v["mon"].as_u64(), v["to"].as_str(), v["value"].as_u64()) else { return };
+            if to != "win" && to != "mac" {
+                return;
             }
-            crate::reload_config(shared);
+            edit_cfg(shared, |c| {
+                c.set_monitor_input(i as usize, to, val as u16);
+                Ok(())
+            });
+        }
+        "mon_rename" => {
+            let (Some(i), Some(name)) = (v["mon"].as_u64(), v["name"].as_str()) else { return };
+            edit_cfg(shared, |c| c.rename_monitor(i as usize, name));
+        }
+        "probe_inputs" => {
+            if PROBING.swap(true, Ordering::Relaxed) {
+                return;
+            }
+            let sh = shared.clone();
+            std::thread::spawn(move || {
+                let ds = crate::displays::enumerate();
+                for d in ds.iter().filter(|d| !d.os.builtin && !d.os.key.starts_with("GDI:")) {
+                    crate::ddc::probe(d);
+                }
+                PROBING.store(false, Ordering::Relaxed);
+                sh.tray_refresh();
+            });
         }
         "pair" => crate::net_host::pairing_answer(shared, v["accept"].as_bool().unwrap_or(false)),
         "detect" => shared.event(Event::DetectSources),
         _ if from_mac => {}
+        "ui_pref" => {
+            monkvm_core::prefs::update(&shared.dir, v["lang"].as_str(), v["theme"].as_str());
+        }
+        "copy_key" => {
+            let k = shared.cfg.read().unwrap().network.key.clone();
+            crate::tray::set_clipboard(&k);
+        }
+        "redetect" => {
+            let _ = std::fs::copy(&shared.cfg_path, shared.cfg_path.with_extension("toml.bak"));
+            let old = shared.cfg.read().unwrap().clone();
+            let sh = shared.clone();
+            std::thread::spawn(move || {
+                let c = crate::detected_config(Some(&old));
+                info!("re-detected {} monitor(s); previous config saved as config.toml.bak", c.monitors.len());
+                edit_cfg(&sh, |cfg| {
+                    *cfg = c;
+                    Ok(())
+                });
+                sh.tray_refresh();
+            });
+        }
         "autostart" => {
             let on = !crate::autostart::enabled();
             if let Err(e) = crate::autostart::set(on) {
