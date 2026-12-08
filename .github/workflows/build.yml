@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       channel:
-        description: "beta = pre-release, only offered to installs on the Beta channel; stable = offered to everyone"
+        description: "beta = pre-release, only offered to installs on the Beta channel (replaces the previous test build); stable = offered to everyone"
         type: choice
         options: [beta, stable]
         default: beta
@@ -173,4 +173,14 @@ jobs:
             gh release create "v$V" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" $PRE \
               --title "monkvm $V" --notes "$KIND ${{ github.run_number }} from ${{ github.ref_name }} @ ${GITHUB_SHA::7}" \
               dist/monkvm-windows/monkvm.exe dist/monkvm-macos/monkvm-mac.zip
+            # Only one test build at a time: drop the older pre-releases (and
+            # their tags).  Stable releases are never touched.
+            if [ -n "$PRE" ]; then
+              gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                --jq ".[] | select(.prerelease and .tag_name != \"v$V\") | .tag_name" |
+              while read -r T; do
+                echo "removing old test build $T"
+                gh release delete "$T" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+              done
+            fi
           fi
