@@ -49,6 +49,32 @@ pub fn hide_cursor() {
 
 /// Windows has control and the Mac cursor was put away (parked or hidden);
 /// cleared when the Mac's own mouse moves it.
+/// THE half cursor (measured on real hardware: "parked" but at the ASUS
+/// edge): mouse events we posted just before leaving carry the old edge
+/// position and are applied by macOS after our warp, moving the cursor back.
+/// For half a second after parking, put it back whenever it is not there.
+fn guard_park(x: f64, y: f64) {
+    static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let gen = GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    std::thread::spawn(move || {
+        let mut fixed = 0;
+        for _ in 0..24 {
+            std::thread::sleep(Duration::from_millis(25));
+            if GEN.load(std::sync::atomic::Ordering::Relaxed) != gen || !PARKED.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let p = now_pos();
+            if (p.x - x).abs() > 1.0 || (p.y - y).abs() > 1.0 {
+                unsafe { CGWarpMouseCursorPosition(CGPoint { x, y }) };
+                fixed += 1;
+            }
+        }
+        if fixed > 0 {
+            monkvm_core::info!("park: cursor pulled back {fixed}x after leaving, re-parked at ({x},{y})");
+        }
+    });
+}
+
 pub fn diag_state() -> String {
     use std::sync::atomic::Ordering;
     format!("cursor hidden by monkvm {}  parked {}", CURSOR_HIDDEN.load(Ordering::Relaxed), PARKED.load(Ordering::Relaxed))
@@ -236,6 +262,7 @@ impl Injector {
             // Hide the Mac cursor on a monitor that shows Windows.
             unsafe { CGWarpMouseCursorPosition(CGPoint { x, y }) };
             self.pos = CGPoint { x, y };
+            guard_park(x, y);
         } else if !self.vis_rects().is_empty() {
             // Nowhere to park (that monitor left the Mac when its input
             // switched): hide the cursor instead of leaving it at the edge.

@@ -117,6 +117,12 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
 
         // Diagnostics on request (support/testing): creating diag.request in
         // the config folder writes diag.txt here and diag-mac.txt from the Mac.
+        let st = shared.dir.join("selftest.request");
+        if st.exists() {
+            let _ = std::fs::remove_file(&st);
+            let sh = shared.clone();
+            std::thread::spawn(move || selftest_cursor(&sh));
+        }
         let req = shared.dir.join("diag.request");
         if req.exists() {
             let _ = std::fs::remove_file(&req);
@@ -895,4 +901,91 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
         _ => {}
     }
     shared.tray_refresh();
+}
+
+
+/// Hardware self-test of the Mac half cursor (selftest.request in the config
+/// folder): 10 real round trips Windows -> Mac -> Windows through the normal
+/// code paths (Enter, forwarded moves, the Mac's own edge report, Leave), then
+/// the Mac's cursor state after each.  Results in selftest.txt.
+fn selftest_cursor(shared: &Arc<Shared>) {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let diag = shared.dir.join("diag-mac.txt");
+    let mut ok = 0;
+    for round in 1..=10 {
+        if !shared.connected() {
+            let _ = writeln!(out, "round {round}: Mac not connected");
+            break;
+        }
+        if shared.control() != Computer::Win {
+            shared.input(InputCmd::GoLocal { point: None });
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        // Into the Mac, at the middle of a display it can use.
+        let entry = {
+            let w = shared.world.lock().unwrap();
+            w.visible_displays(Computer::Mac).first().map(|d| d.rect.center())
+        };
+        let Some((x, y)) = entry else {
+            let _ = writeln!(out, "round {round}: no monitor shows the Mac");
+            break;
+        };
+        shared.input(InputCmd::GoRemote { x, y: y - 100.0 + round as f64 * 20.0 });
+        std::thread::sleep(Duration::from_millis(250));
+        // Move right (round odd) or left until the Mac reports an edge that
+        // leads back to Windows, like a real mouse would.
+        let dx = if round % 2 == 1 { 45.0 } else { -45.0 };
+        let t0 = Instant::now();
+        let mut back = false;
+        while t0.elapsed() < Duration::from_secs(3) {
+            if shared.control() == Computer::Win {
+                back = true;
+                break;
+            }
+            shared.send(HostMsg::Move { dx, dy: 0.0 });
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if !back {
+            // That direction is a wall: try the other one.
+            let t1 = Instant::now();
+            while t1.elapsed() < Duration::from_secs(3) {
+                if shared.control() == Computer::Win {
+                    back = true;
+                    break;
+                }
+                shared.send(HostMsg::Move { dx: -dx, dy: 0.0 });
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        let before = std::fs::metadata(&diag).and_then(|m| m.modified()).ok();
+        shared.send(HostMsg::DiagRequest);
+        let t2 = Instant::now();
+        while t2.elapsed() < Duration::from_secs(3) && std::fs::metadata(&diag).and_then(|m| m.modified()).ok() == before {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let text = std::fs::read_to_string(&diag).unwrap_or_default();
+        let pick = |k: &str| text.lines().find(|l| l.starts_with(k)).unwrap_or("?").to_string();
+        let cursor = pick("cursor at");
+        let state = pick("cursor hidden");
+        let inj = pick("injector:");
+        // Good: at the park point (hidden on a monitor showing Windows) or hidden.
+        let park = inj.split("park Some((").nth(1).and_then(|r| r.split("))").next()).map(|p| p.replace(' ', ""));
+        let at = cursor.split('(').nth(1).and_then(|r| r.split(')').next()).map(|p| p.replace(' ', ""));
+        let good = back
+            && (state.contains("hidden by monkvm true")
+                || matches!((&park, &at), (Some(p), Some(a)) if {
+                    let pv: Vec<f64> = p.split(',').filter_map(|v| v.parse().ok()).collect();
+                    let av: Vec<f64> = a.split(',').filter_map(|v| v.parse().ok()).collect();
+                    pv.len() == 2 && av.len() == 2 && (pv[0] - av[0]).abs() < 2.0 && (pv[1] - av[1]).abs() < 2.0
+                }));
+        if good {
+            ok += 1;
+        }
+        let _ = writeln!(out, "round {round}: back_to_windows={back} {} | {cursor} | {state} | {inj}", if good { "OK" } else { "HALF CURSOR" });
+    }
+    let _ = writeln!(out, "result: {ok}/10 OK");
+    info!("cursor self-test: {ok}/10 OK");
+    let _ = std::fs::write(shared.dir.join("selftest.txt"), out);
 }
