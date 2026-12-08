@@ -11,6 +11,8 @@ mod arrange;
 #[cfg(windows)]
 mod audio;
 #[cfg(windows)]
+mod audiotest;
+#[cfg(windows)]
 mod autostart;
 #[cfg(windows)]
 mod ddc;

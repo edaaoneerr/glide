@@ -147,6 +147,7 @@ pub unsafe fn hide() {
     if !is_open() {
         return;
     }
+    crate::audio::test_stop();
     OPEN.store(false, Ordering::Relaxed);
     let p = PANEL.load(Ordering::Acquire);
     if !p.is_null() {
@@ -204,7 +205,10 @@ pub unsafe fn render() {
     }
     v["found"] = crate::pairing::found();
     v["need_pairing"] = (!st.connected).into();
-    v["mic_driver"] = crate::audio::mic_driver_installed().into();
+    let drv = crate::audio::mic_driver_state();
+    v["mic_driver"] = (drv != "missing").into();
+    v["mic_driver_state"] = drv.into();
+    v["mac_audio"] = crate::audio::devices_json();
     v["prefs"] = serde_json::to_value(monkvm_core::prefs::load(&agent::get().dir)).unwrap_or_default();
     v["host"] = agent::get().cfg.network.host.clone().into();
     v["update"] = crate::update::state_json();
@@ -220,6 +224,21 @@ pub unsafe fn render() {
     msg!((); w, "evaluateJavaScript:completionHandler:", nsstring(&js) => Id, null_mut::<c_void>() => Id);
 }
 
+/// Sound test meters (any thread): only the meters, no full re-render.
+fn level_tick() {
+    on_main(Box::new(|| unsafe {
+        if !is_open() {
+            return;
+        }
+        let w = WEB.load(Ordering::Acquire);
+        if w.is_null() {
+            return;
+        }
+        let js = format!("window.monkvm && monkvm.level && monkvm.level({})", crate::audio::test_level_json());
+        msg!((); w, "evaluateJavaScript:completionHandler:", nsstring(&js) => Id, null_mut::<c_void>() => Id);
+    }));
+}
+
 extern "C" fn on_resign(_this: Id, _cmd: Sel, _n: Id) {
     unsafe { hide() };
 }
@@ -233,6 +252,24 @@ extern "C" fn on_script(_this: Id, _cmd: Sel, _ucc: Id, message: Id) {
         match v["cmd"].as_str().unwrap_or("") {
             "ready" => render(),
             "close" => hide(),
+            // Sound test: the Mac's own devices, handled here.
+            "audio_test" => {
+                if v["on"].as_bool().unwrap_or(true) && is_open() {
+                    crate::audio::test_renew(level_tick);
+                } else {
+                    crate::audio::test_stop();
+                }
+            }
+            "audio_tone" => crate::audio::test_tone(),
+            "audio_record" => crate::audio::record_and_play(),
+            "mac_default_dev" => {
+                let id = v["id"].as_u64().unwrap_or(0) as u32;
+                let input = v["input"].as_bool().unwrap_or(true);
+                std::thread::spawn(move || {
+                    crate::audio::set_default_device(id, input);
+                    on_main(Box::new(|| render()));
+                });
+            }
             "quit" => crate::ui::quit(),
             "open_config" => crate::ui::open(&a.cfg_path.to_string_lossy()),
             "open_logs" => crate::ui::open(&a.dir.join("log.txt").to_string_lossy()),

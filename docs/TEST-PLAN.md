@@ -90,3 +90,9 @@ Fresh install (rename/move `%APPDATA%\monkvm` aside first):
 - [ ] Hold a key on the Mac, cross: no stuck key on either side. Quit monkvm on the Mac while crossed: Windows releases everything.
 - [ ] Settings → "Mac'in kendi faresi ve klavyesi Windows'a geçsin" off: pushing the edge does nothing.
 - [ ] Half-cursor fix: Windows mouse Mac→Windows across the ASUS with the ASUS input switching: no half Mac cursor left at the edge.
+
+### Sound test, mic driver, Windows cursor (0.1.39) — ⏳ not tested on hardware yet
+- [ ] Mac panel shows "Sanal mikrofonun yeni sürümü var → Güncelle" (driver now declares AudioServerPlugIn_Network; without it the sandboxed driver could not open its UDP socket, so no voice reached Mac apps). After updating: Ses testi → Giriş → monkvm Mikrofon, speak into the Corsair: "Giriş seviyesi" moves; "3 sn kaydet" plays your voice back.
+- [ ] Windows panel: Ses testi → Giriş → Corsair: level moves; "Kendi sesimi dinle" plays it in the headset; "Mac'e giden" shows packets (or a firewall hint).
+- [ ] Ses testi → Çıkış → Çal: chime in the selected device (Windows) / Mac output.
+- [ ] Windows mouse crosses ASUS → LG (Mac) while the LG leaves Windows: no sliver of the Windows cursor at the ASUS right edge; cursor back to normal when coming back. Kill monkvm.exe while on the Mac: next start restores the cursor.

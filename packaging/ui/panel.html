@@ -162,6 +162,21 @@ select { cursor: pointer; max-width: 150px; }
 .badge { font-size: 10.5px; font-weight: 650; padding: 2px 7px; border-radius: 999px; background: var(--seg); color: var(--sub); }
 .badge.win { background: rgba(47,123,246,.16); color: var(--win); }
 .badge.mac { background: rgba(142,142,152,.2); color: var(--text); }
+.devhead { display: flex; font-size: 11px; color: var(--sub); padding: 8px 8px 4px; }
+.devhead span:first-child, .dev span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.devhead span:last-child, .dev span:last-child { width: 118px; flex: none; }
+.devlist { border-radius: 8px; overflow: hidden; margin-bottom: 6px; }
+.dev { display: flex; font-size: 12.5px; padding: 6px 8px; cursor: pointer; }
+.dev:nth-child(even) { background: var(--seg); }
+.dev.on { background: var(--accent); color: #fff; }
+.dev.on span { color: #fff !important; }
+.dev span:last-child { color: var(--sub); }
+.meter { display: flex; gap: 3px; flex: 1; }
+.meter i { flex: 1; height: 12px; border-radius: 3px; background: var(--seg); }
+.meter i.lit { background: var(--green); }
+.meter i.lit.hot { background: var(--orange); }
+.full.seg { display: flex; width: 100%; }
+.full.seg button { flex: 1; }
 .kv { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: 12px; }
 .kv + .kv { border-top: 0.5px solid var(--line); }
 .kv > span:first-child { color: var(--sub); width: 104px; flex: none; }
@@ -295,6 +310,42 @@ html:not(.embedded) .sheet { border-radius: 14px; }
             <button class="btn small primary" id="micbtn" data-t="install"></button>
           </div>
           <div class="note" id="anote" hidden></div>
+        </div>
+
+        <div class="label" data-t="test_t"></div>
+        <div class="card" id="testcard">
+          <div class="row" id="testclosed">
+            <div class="ico" style="background:#30d158"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M3 12h2M7 8v8M11 5v14M15 9v6M19 11v2"/></svg></div>
+            <div class="grow"><span data-t="test_t"></span><small id="testsub"></small></div>
+            <button class="btn small primary" id="teststart" data-t="test_start"></button>
+          </div>
+          <div id="testopen" hidden>
+            <div class="seg full" id="testseg"><button data-v="out" data-t="t_output"></button><button data-v="in" data-t="t_input"></button></div>
+            <div class="devhead"><span data-t="t_name"></span><span data-t="t_type"></span></div>
+            <div class="devlist" id="devlist"></div>
+            <div id="testin">
+              <div class="kv"><span data-t="t_level"></span><div class="v meter" id="m_in"></div></div>
+              <div class="kv" id="k_recv"><span data-t="t_recv"></span><div class="v meter" id="m_recv"></div></div>
+              <div class="kv" id="k_send"><span data-t="t_send"></span><div class="v meter" id="m_send"></div></div>
+              <div class="sub" id="sendinfo" style="margin:2px 0 4px"></div>
+              <div class="row" id="r_monitor">
+                <div class="grow"><span data-t="t_hear"></span><small data-t="t_hear_sub"></small></div>
+                <button class="tg" id="hear"></button>
+              </div>
+              <div class="row" id="r_record">
+                <div class="grow"><span data-t="t_rec"></span><small data-t="t_rec_sub"></small></div>
+                <button class="btn small" id="recbtn" data-t="t_rec_btn"></button>
+              </div>
+            </div>
+            <div id="testout">
+              <div class="row">
+                <div class="grow"><span data-t="t_tone"></span><small id="tonesub"></small></div>
+                <button class="btn small" id="tonebtn" data-t="t_play"></button>
+              </div>
+            </div>
+            <div class="note" id="testerr" hidden></div>
+            <div style="text-align:right;margin-top:8px"><button class="btn small" id="teststop" data-t="t_close"></button></div>
+          </div>
         </div>
       </div>
     </section>
@@ -493,6 +544,14 @@ const STR = {
     macin: "Mac's own mouse and keyboard cross to Windows", macin_sub: "Push the Mac's trackpad, mouse or keyboard cursor past the edge toward a monitor that shows Windows and they drive Windows. Touching the Windows mouse or coming back ends it.",
     power: "Turn monitors off together", power_sub: "When you are away, both computers turn their displays off, so a monitor wired to both really goes dark (good for OLED). Any input wakes both.",
     power_off: "Off", power_win: "Windows timer", power_custom: "Custom", power_after: "After this long without input on either computer", min: "min",
+    test_t: "Sound test", test_sub_win: "Devices, live microphone level, hear yourself, test sound", test_sub_mac: "Mac devices, microphone level, record and play back, test sound", test_start: "Open",
+    t_output: "Output", t_input: "Input", t_name: "Name", t_type: "Type", t_level: "Input level", t_recv: "From Windows", t_send: "Sent to the Mac",
+    t_hear: "Hear myself", t_hear_sub: "Plays this microphone on the output selected under Output",
+    t_rec: "Record and play back", t_rec_sub: "3 seconds from the selected input (pick \"monkvm Mikrofon\" to test the whole way from Windows)", t_rec_btn: "Record 3 s", t_recording: "Recording…", t_playing: "Playing…",
+    t_tone: "Play a test sound", t_tone_sub_win: "On the selected device (your headset)", t_tone_sub_mac: "On the selected Mac output; reaches the headset when the Mac's sound goes there", t_play: "Play", t_close: "Close test",
+    t_default: "Default", k_builtin: "Built-in", k_virtual: "Virtual", k_usb: "USB", k_bluetooth: "Bluetooth", k_continuity: "Continuity", k_airplay: "AirPlay", k_display: "Display", k_other: "",
+    send_off: "The microphone is not set to the Mac (Sound → Microphone → Mac).", send_nomac: "No audio connection from the Mac yet: Windows Firewall may block monkvm (UDP 24812). Allow monkvm on private networks.", send_ok: "{n} packets sent to the Mac.",
+    no_sig: "no signal", drv_old: "A newer virtual microphone is available", drv_old_sub: "Needed for your voice to reach Mac apps. macOS asks for your password once.", update_btn: "Update",
     win_mic: "Microphone on Windows", default_dev: "Windows default", mic_signal: "Signal reaching the Mac", no_signal: "none — check the microphone on Windows", silent: "arrives but silent — microphone muted, or Windows privacy blocks desktop apps",
     updates: "Updates", check_now: "Check", channel: "Channel", channel_sub: "Beta also offers test builds of new changes",
     stable: "Stable", beta: "Beta", other_version: "Install another version", other_version_sub: "Go back to an earlier build at any time. Your settings stay (a copy is saved in backups/).",
@@ -541,6 +600,14 @@ const STR = {
     macin: "Mac'in kendi faresi ve klavyesi Windows'a geçsin", macin_sub: "Mac'in trackpad'i, faresi ya da klavyesi, imleci Windows'u gösteren monitöre doğru kenardan itince Windows'u kullanır. Windows faresine dokununca ya da geri dönünce biter.",
     power: "Monitörleri birlikte kapat", power_sub: "Uzaktayken iki bilgisayar da ekranlarını kapatır; iki bilgisayara bağlı monitör de gerçekten kararır (OLED için iyi). Herhangi bir girdi ikisini de uyandırır.",
     power_off: "Kapalı", power_win: "Windows süresi", power_custom: "Özel", power_after: "İki bilgisayarda da bu kadar süre girdi olmazsa", min: "dk",
+    test_t: "Ses testi", test_sub_win: "Cihazlar, canlı mikrofon seviyesi, kendini dinle, test sesi", test_sub_mac: "Mac cihazları, mikrofon seviyesi, kaydet ve dinlet, test sesi", test_start: "Aç",
+    t_output: "Çıkış", t_input: "Giriş", t_name: "Ad", t_type: "Tür", t_level: "Giriş seviyesi", t_recv: "Windows'tan gelen", t_send: "Mac'e giden",
+    t_hear: "Kendi sesimi dinle", t_hear_sub: "Bu mikrofonu Çıkış'ta seçili cihazda çalar",
+    t_rec: "Kaydet ve dinlet", t_rec_sub: "Seçili girişten 3 saniye (Windows'tan Mac'e tüm yolu denemek için \"monkvm Mikrofon\"u seç)", t_rec_btn: "3 sn kaydet", t_recording: "Kaydediliyor…", t_playing: "Çalınıyor…",
+    t_tone: "Test sesi çal", t_tone_sub_win: "Seçili cihazda (kulaklığın)", t_tone_sub_mac: "Seçili Mac çıkışında; Mac sesi kulaklığa gidiyorsa kulaklıkta duyulur", t_play: "Çal", t_close: "Testi kapat",
+    t_default: "Varsayılan", k_builtin: "Dahili", k_virtual: "Sanal", k_usb: "USB", k_bluetooth: "Bluetooth", k_continuity: "Süreklilik", k_airplay: "AirPlay", k_display: "Ekran", k_other: "",
+    send_off: "Mikrofon Mac'e yönlendirilmemiş (Ses → Mikrofon → Mac).", send_nomac: "Mac'ten ses bağlantısı gelmiyor: Windows Güvenlik Duvarı monkvm'i engelliyor olabilir (UDP 24812). monkvm'e özel ağlarda izin ver.", send_ok: "Mac'e {n} paket gönderildi.",
+    no_sig: "sinyal yok", drv_old: "Sanal mikrofonun yeni sürümü var", drv_old_sub: "Sesinin Mac uygulamalarına ulaşması için gerekli. Mac şifren bir kez sorulur.", update_btn: "Güncelle",
     win_mic: "Windows'taki mikrofon", default_dev: "Windows varsayılanı", mic_signal: "Mac'e gelen sinyal", no_signal: "yok — Windows'taki mikrofonu kontrol et", silent: "geliyor ama sessiz — mikrofon kapalı ya da Windows gizlilik ayarı masaüstü uygulamalarını engelliyor",
     updates: "Güncellemeler", check_now: "Denetle", channel: "Kanal", channel_sub: "Beta, yeni değişikliklerin test sürümlerini de getirir",
     stable: "Kararlı", beta: "Beta", other_version: "Başka bir sürüm kur", other_version_sub: "İstediğin an eski bir sürüme dönebilirsin. Ayarların kalır (bir kopyası backups/ klasörüne kaydedilir).",
@@ -683,8 +750,13 @@ function renderHome(here, mons) {
     $("miclvl").textContent = lv == null ? t("no_signal") : lv === 0 ? t("silent") : "▮".repeat(Math.max(1, Math.round(lv / 20))) + "▯".repeat(5 - Math.max(1, Math.round(lv / 20)));
     $("miclvl").style.color = lv ? "var(--green)" : "var(--orange)";
   }
-  $("micinst").hidden = !(here === "mac" && S.mic_driver === false);
+  const drvOld = S.mic_driver_state === "outdated";
+  $("micinst").hidden = !(here === "mac" && (S.mic_driver === false || drvOld));
+  $("micinst").querySelector("span").textContent = t(drvOld ? "drv_old" : "mic_missing");
+  $("micinst").querySelector("small").textContent = t(drvOld ? "drv_old_sub" : "mic_missing_sub");
+  $("micbtn").textContent = t(drvOld ? "update_btn" : "install");
   $("micbtn").onclick = () => send({ cmd: "install_mic" });
+  renderTest(here);
   $("anote").hidden = !A.note;
   $("anote").textContent = A.note || "";
 }
@@ -1032,7 +1104,83 @@ $("pairyes").onclick = () => send({ cmd: "pair", accept: true });
 $("pairno").onclick = () => send({ cmd: "pair", accept: false });
 $("search").onclick = () => send({ cmd: "discover" });
 
-window.monkvm = { update(s) { S = s; render(); } };
+// ---------------------------------------------------------- sound test --
+const TEST = { open: false, tab: "in", monitor: false, timer: null };
+function testRenew() { send({ cmd: "audio_test", on: true, monitor: TEST.monitor }); }
+function testOpen(on) {
+  TEST.open = on;
+  clearInterval(TEST.timer);
+  TEST.timer = null;
+  if (on) { testRenew(); TEST.timer = setInterval(testRenew, 2000); }
+  else { TEST.monitor = false; send({ cmd: "audio_test", on: false }); }
+  render();
+}
+function meter(el, v) {
+  if (el.children.length !== 15) el.innerHTML = "<i></i>".repeat(15);
+  const n = v == null ? 0 : Math.max(v > 0 ? 1 : 0, Math.round(Math.min(100, v * 1.6) / 100 * 15));
+  [...el.children].forEach((c, i) => { c.classList.toggle("lit", i < n); c.classList.toggle("hot", i >= 12); });
+}
+function devRows(here) {
+  const A = S.audio || {};
+  if (here === "mac") {
+    const M = S.mac_audio || {};
+    const list = (TEST.tab === "in" ? M.inputs : M.outputs) || [];
+    return list.map((d) => ({ key: d.id, name: d.name, type: d.kind && d.kind !== "other" ? t("k_" + d.kind) : "", on: d.default }));
+  }
+  const L = (TEST.tab === "in" ? A.win_inputs : A.win_outputs) || {};
+  const cur = (TEST.tab === "in" ? A.win_input : A.win_output) || "";
+  const rows = [{ key: "", name: t("t_default") + (L.default ? " (" + L.default + ")" : ""), type: "", on: !cur }];
+  for (const n of L.list || []) rows.push({ key: n, name: n, type: n === L.default ? t("t_default") : "", on: !!cur && n.toLowerCase().includes(cur.toLowerCase()) });
+  return rows;
+}
+function renderTest(here) {
+  $("testclosed").hidden = TEST.open;
+  $("testopen").hidden = !TEST.open;
+  $("testsub").textContent = t(here === "mac" ? "test_sub_mac" : "test_sub_win");
+  $("teststart").onclick = () => testOpen(true);
+  $("teststop").onclick = () => testOpen(false);
+  if (!TEST.open) return;
+  seg($("testseg"), TEST.tab, true, (v) => { TEST.tab = v; render(); });
+  $("testin").hidden = TEST.tab !== "in";
+  $("testout").hidden = TEST.tab !== "out";
+  const rows = devRows(here);
+  rebuild("devlist", $("devlist"), [rows, TEST.tab], () => {
+    $("devlist").innerHTML = rows.map((r, i) => `<div class="dev ${r.on ? "on" : ""}" data-i="${i}"><span>${esc(r.name)}</span><span>${esc(r.type)}</span></div>`).join("");
+    for (const el of $("devlist").children) el.onclick = () => {
+      const r = rows[+el.dataset.i];
+      if (here === "mac") send({ cmd: "mac_default_dev", id: r.key, input: TEST.tab === "in" });
+      else send({ cmd: TEST.tab === "in" ? "audio_input" : "audio_output", name: r.key });
+    };
+  });
+  $("k_recv").hidden = here !== "mac";
+  $("k_send").hidden = here === "mac";
+  $("sendinfo").hidden = here === "mac";
+  $("r_monitor").hidden = here === "mac";
+  $("r_record").hidden = here !== "mac";
+  $("hear").classList.toggle("on", TEST.monitor);
+  $("hear").onclick = () => { TEST.monitor = !TEST.monitor; testRenew(); render(); };
+  $("recbtn").onclick = () => send({ cmd: "audio_record" });
+  $("tonesub").textContent = t(here === "mac" ? "t_tone_sub_mac" : "t_tone_sub_win");
+  $("tonebtn").onclick = () => send({ cmd: "audio_tone" });
+}
+function onLevel(L) {
+  if (!TEST.open) return;
+  meter($("m_in"), L.input);
+  if ("recv" in L) meter($("m_recv"), L.recv);
+  if ("sending" in L) {
+    meter($("m_send"), L.sending && L.mac_heard ? L.sending_level : null);
+    $("sendinfo").textContent = !L.sending ? t("send_off") : !L.mac_heard ? t("send_nomac") : t("send_ok").replace("{n}", L.sent);
+    $("sendinfo").style.color = L.sending && L.mac_heard ? "" : "var(--orange)";
+  }
+  if ("rec" in L) {
+    $("recbtn").disabled = L.rec !== 0;
+    $("recbtn").textContent = t(["t_rec_btn", "t_recording", "t_playing"][L.rec] || "t_rec_btn");
+  }
+  $("testerr").hidden = !L.error;
+  $("testerr").textContent = L.error || "";
+}
+
+window.monkvm = { update(s) { S = s; render(); }, level(l) { onLevel(l); } };
 window.addEventListener("resize", () => { for (const k in sigs) delete sigs[k]; render(); });
 applyPrefs();
 send({ cmd: "ready" });

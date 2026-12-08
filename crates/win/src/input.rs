@@ -165,6 +165,7 @@ pub fn run(shared: Arc<Shared>) {
         let speed = if cfg.input.mac_pointer_speed > 0.0 { cfg.input.mac_pointer_speed as f32 } else { windows_pointer_speed() };
         info!("input thread up; Mac pointer speed x{speed}");
         shared.input_hwnd.store(hwnd as isize, Ordering::Release);
+        restore_cursor_after_crash(&shared);
         ST.with(|s| {
             *s.borrow_mut() = Some(State {
                 shared: shared.clone(),
@@ -226,6 +227,7 @@ pub fn run(shared: Arc<Shared>) {
                             go_local(s, None);
                         }
                         ClipCursor(null());
+                        blank_cursor(&s.shared, false);
                         UnhookWindowsHookEx(s.kb_hook);
                     });
                     return;
@@ -312,6 +314,12 @@ fn refresh(s: &mut State) {
         s.exits,
         s.remote
     );
+    if s.remote {
+        // A monitor may just have left Windows (its input switched), and
+        // Windows moved the cursor to the edge of another one: park again.
+        let park = s.shared.world.lock().unwrap().park_point(Computer::Win);
+        park_cursor(s, park);
+    }
     if !s.remote {
         apply_clip(s);
         // Escape hatch: if the cursor is now on a hidden display, bring it back.
@@ -456,14 +464,7 @@ fn go_remote(s: &mut State, x: f64, y: f64) {
         ClipCursor(null());
         s.clip = None;
         let park = s.shared.world.lock().unwrap().park_point(Computer::Win);
-        let (px, py) = match park {
-            Some((x, y)) => (x as i32, y as i32),
-            None => {
-                let v = virtual_screen();
-                (v.right - 1, v.bottom - 1)
-            }
-        };
-        SetCursorPos(px, py);
+        let (px, py) = park_cursor(s, park);
         // 4. Keyboard focus to our invisible window so Windows apps (and games
         //    reading raw keyboard) are not fed keystrokes meant for the Mac.
         take_focus(s, px, py);
@@ -474,8 +475,65 @@ fn go_remote(s: &mut State, x: f64, y: f64) {
     info!("control -> Mac at ({x},{y})");
 }
 
+/// Put the Windows cursor where nobody sees it while the Mac has control: on
+/// a monitor that shows the Mac.  If Windows sees no such monitor (it left
+/// Windows when its input switched), Windows itself drops the cursor at the
+/// edge of the remaining monitor, where a sliver of it stays visible: then
+/// the cursor is made blank until control comes back.
+fn park_cursor(s: &State, park: Option<(f64, f64)>) -> (i32, i32) {
+    let (px, py) = match park {
+        Some((x, y)) => (x as i32, y as i32),
+        None => {
+            let v = virtual_screen();
+            (v.right - 1, v.bottom - 1)
+        }
+    };
+    unsafe { SetCursorPos(px, py) };
+    blank_cursor(&s.shared, park.is_none());
+    (px, py)
+}
+
+static BLANK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Blank (or restore) the system cursors.  A marker file makes sure a crash
+/// can never leave the cursor invisible: the next start restores it.
+pub fn blank_cursor(shared: &Shared, on: bool) {
+    let marker = shared.dir.join("cursor-hidden");
+    if BLANK.swap(on, Ordering::AcqRel) == on {
+        return;
+    }
+    unsafe {
+        if on {
+            let _ = std::fs::write(&marker, b"1");
+            let and = [0xFFu8; 128];
+            let xor = [0u8; 128];
+            let hinst = GetModuleHandleW(null());
+            for id in [32512u32, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650, 32651] {
+                let c = CreateCursor(hinst, 0, 0, 32, 32, and.as_ptr() as _, xor.as_ptr() as _);
+                if !c.is_null() {
+                    SetSystemCursor(c, id); // takes ownership of c
+                }
+            }
+            info!("Windows cursor blanked (no monitor shows the Mac on Windows)");
+        } else {
+            SystemParametersInfoW(SPI_SETCURSORS, 0, null_mut(), 0);
+            let _ = std::fs::remove_file(&marker);
+            info!("Windows cursor restored");
+        }
+    }
+}
+
+/// At start: restore the cursor if a previous run died while it was blank.
+pub fn restore_cursor_after_crash(shared: &Shared) {
+    if shared.dir.join("cursor-hidden").exists() {
+        BLANK.store(true, Ordering::Release);
+        blank_cursor(shared, false);
+    }
+}
+
 fn go_local(s: &mut State, point: Option<(i32, i32)>) {
     flush_motion(s, true);
+    blank_cursor(&s.shared, false);
     s.shared.send(HostMsg::Leave);
     s.remote = false;
     s.shared.set_control(Computer::Win);

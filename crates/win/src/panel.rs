@@ -191,6 +191,7 @@ fn open(shared: &Arc<Shared>) {
 }
 
 fn hide() {
+    crate::audiotest::stop();
     PANEL.with(|p| {
         if let Some(p) = p.borrow().as_ref() {
             unsafe {
@@ -248,6 +249,29 @@ fn on_ipc(body: &str) {
         Some("close") => hide(),
         _ => crate::hub::ui_command(&sh, &v, false),
     }
+}
+
+pub const WM_PANEL_LEVEL: u32 = 0x8000 + 21;
+
+/// From any thread: refresh the sound test meters (tray thread owns the panel).
+pub fn post_level(shared: &Shared) {
+    let h = shared.tray_hwnd.load(std::sync::atomic::Ordering::Acquire);
+    if h != 0 {
+        unsafe { PostMessageW(h as _, WM_PANEL_LEVEL, 0, 0) };
+    }
+}
+
+/// Meters only: no full re-render.
+pub fn push_level() {
+    if !is_open() {
+        return;
+    }
+    let js = format!("window.monkvm && monkvm.level && monkvm.level({})", crate::audiotest::level_json());
+    PANEL.with(|p| {
+        if let Some(w) = p.borrow().as_ref().and_then(|p| p.web.as_ref()) {
+            let _ = w.evaluate_script(&js);
+        }
+    });
 }
 
 /// Send the current state to the open panel.  Called on every tray refresh

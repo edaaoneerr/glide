@@ -583,6 +583,7 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
         "audio": {
             "output": cfg.audio.output, "mic": cfg.audio.mic, "note": shared.audio_note.lock().unwrap().clone(),
             "win_input": cfg.audio.win_input_device, "win_inputs": crate::audio::inputs_json(),
+            "win_output": cfg.audio.win_output_device, "win_outputs": crate::audio::outputs_json(),
         },
         "hotkeys": hotkeys,
         "autostart": crate::autostart::enabled(),
@@ -789,6 +790,14 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
             crate::audio::apply(shared);
         }
         "mac_busy" => crate::power::mac_busy(),
+        "audio_output" => {
+            let name = v["name"].as_str().unwrap_or("").to_string();
+            edit_cfg(shared, |c| {
+                c.audio.win_output_device = name;
+                Ok(())
+            });
+            crate::audio::apply(shared);
+        }
         "mac_input" => {
             let on = v["on"].as_bool().unwrap_or(true);
             edit_cfg(shared, |c| {
@@ -815,6 +824,15 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
         "ui_pref" => {
             monkvm_core::prefs::update(&shared.dir, v["lang"].as_str(), v["theme"].as_str());
         }
+        // Sound test: only from the Windows panel (local devices).
+        "audio_test" => {
+            if v["on"].as_bool().unwrap_or(true) && crate::panel::is_open() {
+                crate::audiotest::renew(shared, v["monitor"].as_bool().unwrap_or(false));
+            } else {
+                crate::audiotest::stop();
+            }
+        }
+        "audio_tone" => crate::audiotest::tone(shared),
         "copy_key" => {
             let k = shared.cfg.read().unwrap().network.key.clone();
             crate::tray::set_clipboard(&k);

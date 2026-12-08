@@ -5,6 +5,8 @@
 	<key>AudioServerPlugIn_MachServices</key>
 	<array>
 	</array>
+	<key>AudioServerPlugIn_Network</key>
+	<true/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleExecutable</key>

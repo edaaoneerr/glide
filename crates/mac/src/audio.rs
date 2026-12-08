@@ -705,3 +705,270 @@ unsafe extern "C" fn mic_proc(
     c.pending.drain(..frames);
     0
 }
+
+// ---------------------------------------------------------- sound test --
+//
+// For the panel: the Mac's input/output devices (choose the default), the
+// live level of the default input (what apps really get, e.g. from
+// "monkvm Mikrofon"), record 3 s and play it back, and a test sound.
+// Runs only while the panel's sound test is open (renewed every 2 s).
+
+fn transport(d: AudioObjectID) -> &'static str {
+    let t = unsafe { get_u32(d, b"tran") }.unwrap_or(0);
+    match &t.to_be_bytes() {
+        b"bltn" => "builtin",
+        b"virt" => "virtual",
+        b"usb " => "usb",
+        b"blue" | b"blea" => "bluetooth",
+        b"ccwd" | b"ccwl" => "continuity",
+        b"airp" => "airplay",
+        b"hdmi" | b"dprt" => "display",
+        b"grup" => "aggregate",
+        _ => "other",
+    }
+}
+
+unsafe fn has_streams(d: AudioObjectID, scope: u32) -> bool {
+    let a = addr(b"slay", scope);
+    let mut n = 0u32;
+    AudioObjectGetPropertyDataSize(d, &a, 0, std::ptr::null(), &mut n) == 0 && n > 8
+}
+
+/// { inputs: [{id, name, kind, default}], outputs: [...] }
+pub fn devices_json() -> serde_json::Value {
+    unsafe {
+        let din = get_u32(SYSTEM, b"dIn ").unwrap_or(0);
+        let dout = get_u32(SYSTEM, b"dOut").unwrap_or(0);
+        let mut ins = Vec::new();
+        let mut outs = Vec::new();
+        for d in devices() {
+            let name = get_string(d, b"lnam").unwrap_or_default();
+            let kind = transport(d);
+            if kind == "aggregate" || name.is_empty() {
+                continue;
+            }
+            if has_streams(d, SCOPE_IN) {
+                ins.push(serde_json::json!({ "id": d, "name": name, "kind": kind, "default": d == din }));
+            }
+            if has_streams(d, SCOPE_OUT) {
+                outs.push(serde_json::json!({ "id": d, "name": name, "kind": kind, "default": d == dout }));
+            }
+        }
+        serde_json::json!({ "inputs": ins, "outputs": outs })
+    }
+}
+
+pub fn set_default_device(id: u32, input: bool) {
+    unsafe {
+        let a = addr(if input { b"dIn " } else { b"dOut" }, GLOBAL);
+        let st = AudioObjectSetPropertyData(SYSTEM, &a, 0, std::ptr::null(), 4, &id as *const _ as _);
+        info!("audio: default {} -> {id} ({st})", if input { "input" } else { "output" });
+    }
+    // A choice made by hand wins over our automatic one.
+    if input {
+        *PREV_INPUT.lock().unwrap() = None;
+    }
+    if METER.lock().unwrap().is_some() {
+        meter_stop();
+        meter_start();
+    }
+}
+
+struct MeterCtx;
+/// Test recording: (samples, wanted).  The IO thread only try_locks.
+static REC: Mutex<(Vec<f32>, usize)> = Mutex::new((Vec::new(), 0));
+
+struct Meter {
+    dev: AudioObjectID,
+    proc_id: IOProcID,
+    ctx: *mut MeterCtx,
+    rate: f64,
+}
+unsafe impl Send for Meter {}
+
+static METER: Mutex<Option<Meter>> = Mutex::new(None);
+static METER_LEVEL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static METER_RENEWED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static METER_TICK: AtomicBool = AtomicBool::new(false);
+static METER_ERR: Mutex<Option<String>> = Mutex::new(None);
+/// 0 idle, 1 recording, 2 playing
+static REC_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+unsafe extern "C" fn meter_proc(
+    _dev: AudioObjectID,
+    _now: *const c_void,
+    input: *const AudioBufferList,
+    _it: *const c_void,
+    _out: *mut AudioBufferList,
+    _ot: *const c_void,
+    client: *mut c_void,
+) -> OSStatus {
+    let _ = client;
+    let bufs = AudioBufferList::bufs(input);
+    let Some(b) = bufs.first() else { return 0 };
+    let ch = b.channels.max(1) as usize;
+    let s = std::slice::from_raw_parts(b.data as *const f32, b.bytes as usize / 4);
+    let mut pk = 0f32;
+    let mut rec = REC.try_lock().ok();
+    for f in s.chunks_exact(ch) {
+        pk = pk.max(f[0].abs());
+        if let Some(r) = rec.as_mut() {
+            if r.0.len() < r.1 {
+                r.0.push(f[0]);
+            }
+        }
+    }
+    METER_LEVEL.fetch_max(((pk * 100.0) as u32).min(100), Ordering::Relaxed);
+    0
+}
+
+fn meter_start() {
+    unsafe {
+        let dev = get_u32(SYSTEM, b"dIn ").unwrap_or(0);
+        if dev == 0 {
+            *METER_ERR.lock().unwrap() = Some("no input device".into());
+            return;
+        }
+        let rate = get_f64(dev, b"nsrt").unwrap_or(48_000.0);
+        let ctx = Box::into_raw(Box::new(MeterCtx));
+        let mut pid: IOProcID = std::ptr::null_mut();
+        let mut st = AudioDeviceCreateIOProcID(dev, meter_proc, ctx as _, &mut pid);
+        if st == 0 {
+            st = AudioDeviceStart(dev, pid);
+        }
+        if st != 0 {
+            if !pid.is_null() {
+                AudioDeviceDestroyIOProcID(dev, pid);
+            }
+            drop(Box::from_raw(ctx));
+            warn!("sound test: input start failed ({st})");
+            *METER_ERR.lock().unwrap() = Some(format!("input ({st})"));
+            return;
+        }
+        *METER_ERR.lock().unwrap() = None;
+        info!("sound test: metering input {dev} at {rate} Hz");
+        *METER.lock().unwrap() = Some(Meter { dev, proc_id: pid, ctx, rate });
+    }
+}
+
+fn meter_stop() {
+    if let Some(m) = METER.lock().unwrap().take() {
+        unsafe {
+            AudioDeviceStop(m.dev, m.proc_id);
+            AudioDeviceDestroyIOProcID(m.dev, m.proc_id);
+            drop(Box::from_raw(m.ctx));
+        }
+    }
+    METER_LEVEL.store(0, Ordering::Relaxed);
+}
+
+/// Start or renew the sound test; `tick` refreshes the panel meters.
+pub fn test_renew(tick: fn()) {
+    *METER_RENEWED.lock().unwrap() = Some(std::time::Instant::now());
+    if METER.lock().unwrap().is_none() {
+        meter_start();
+    }
+    if !METER_TICK.swap(true, Ordering::AcqRel) {
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(120));
+                let alive = METER_RENEWED.lock().unwrap().map_or(false, |t| t.elapsed() < Duration::from_secs(5));
+                if !alive {
+                    break;
+                }
+                tick();
+            }
+            if REC_STATE.load(Ordering::Relaxed) == 0 {
+                meter_stop();
+            }
+            METER_TICK.store(false, Ordering::Release);
+        });
+    }
+}
+
+pub fn test_stop() {
+    *METER_RENEWED.lock().unwrap() = None;
+}
+
+pub fn test_level_json() -> serde_json::Value {
+    serde_json::json!({
+        "input": METER_LEVEL.swap(0, Ordering::Relaxed),
+        "recv": mic_level(),
+        "error": METER_ERR.lock().unwrap().clone(),
+        "rec": REC_STATE.load(Ordering::Relaxed),
+    })
+}
+
+/// Record 3 s from the default input, then play it back on the default output.
+pub fn record_and_play() {
+    if REC_STATE.swap(1, Ordering::AcqRel) != 0 {
+        return;
+    }
+    std::thread::spawn(|| {
+        if METER.lock().unwrap().is_none() {
+            meter_start();
+        }
+        let rate = {
+            let g = METER.lock().unwrap();
+            let Some(m) = g.as_ref() else {
+                REC_STATE.store(0, Ordering::Release);
+                return;
+            };
+            let n = m.rate as usize * 3;
+            *REC.lock().unwrap() = (Vec::with_capacity(n), n);
+            m.rate
+        };
+        std::thread::sleep(Duration::from_millis(3100));
+        let samples = std::mem::take(&mut *REC.lock().unwrap()).0;
+        REC_STATE.store(2, Ordering::Release);
+        let path = std::env::temp_dir().join("monkvm-mic-test.wav");
+        if write_wav(&path, &samples, rate as u32).is_ok() {
+            info!("sound test: recorded {} samples, playing back", samples.len());
+            let _ = std::process::Command::new("afplay").arg(&path).status();
+        }
+        REC_STATE.store(0, Ordering::Release);
+    });
+}
+
+fn write_wav(path: &std::path::Path, s: &[f32], rate: u32) -> std::io::Result<()> {
+    let mut b = Vec::with_capacity(44 + s.len() * 2);
+    let data = (s.len() * 2) as u32;
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&rate.to_le_bytes());
+    b.extend_from_slice(&(rate * 2).to_le_bytes());
+    b.extend_from_slice(&2u16.to_le_bytes());
+    b.extend_from_slice(&16u16.to_le_bytes());
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&data.to_le_bytes());
+    for v in s {
+        b.extend_from_slice(&f32_to_i16(*v).to_le_bytes());
+    }
+    std::fs::write(path, b)
+}
+
+/// A short system sound on the default output (through the headset when
+/// the Mac's sound goes there).
+pub fn test_tone() {
+    std::thread::spawn(|| {
+        let _ = std::process::Command::new("afplay").arg("/System/Library/Sounds/Glass.aiff").status();
+    });
+}
+
+/// "ok", "missing" or "outdated" (installed copy differs from the bundled one).
+pub fn mic_driver_state() -> &'static str {
+    if !mic_driver_installed() {
+        return "missing";
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    let bundled = exe.parent().and_then(|p| p.parent()).map(|c| c.join("Resources/monkvmMic.driver/Contents/Info.plist"));
+    let installed = std::path::Path::new(MIC_DRIVER_PATH).join("Contents/Info.plist");
+    match (bundled.and_then(|p| std::fs::read(p).ok()), std::fs::read(installed).ok()) {
+        (Some(a), Some(b)) if a != b => "outdated",
+        _ => "ok",
+    }
+}

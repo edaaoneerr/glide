@@ -317,6 +317,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             0
         }
+        crate::panel::WM_PANEL_LEVEL => {
+            crate::panel::push_level();
+            0
+        }
         crate::panel::WM_PANEL_SHOW => {
             if let Some(sh) = sh {
                 if !crate::panel::is_open() {

@@ -28,6 +28,13 @@ enum Cmd {
 static TX: OnceLock<Mutex<Sender<Cmd>>> = OnceLock::new();
 static KEY: Mutex<Option<[u8; 32]>> = Mutex::new(None);
 
+/// For the sound test: the Mac's UDP address is known (its packets reach
+/// Windows), microphone packets sent, peak (0..100) of the mic being sent.
+pub static MAC_HEARD: AtomicBool = AtomicBool::new(false);
+pub static MIC_SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static MIC_PEAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub static MIC_RUNNING: AtomicBool = AtomicBool::new(false);
+
 fn tx() -> &'static Mutex<Sender<Cmd>> {
     TX.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<Cmd>();
@@ -131,7 +138,7 @@ fn getrandom_fill(b: &mut [u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn find_device(host: &cpal::Host, want: &str, input: bool) -> Option<cpal::Device> {
+pub(crate) fn find_device(host: &cpal::Host, want: &str, input: bool) -> Option<cpal::Device> {
     if !want.trim().is_empty() {
         let w = want.to_lowercase();
         let devs = if input { host.input_devices().ok() } else { host.output_devices().ok() };
@@ -181,6 +188,7 @@ impl Engine {
                             if *a != Some(from) {
                                 info!("audio: Mac at {from}");
                                 *a = Some(from);
+                                MAC_HEARD.store(true, Ordering::Relaxed);
                             }
                         }
                         if kind == K_MAC_OUT {
@@ -239,6 +247,8 @@ impl Engine {
             let take = move |inp: &[f32]| {
                 mono.clear();
                 remix(inp, ch, 1, &mut mono);
+                let pk = (mono.iter().fold(0f32, |m, v| m.max(v.abs())) * 100.0) as u32;
+                MIC_PEAK.fetch_max(pk.min(100), Ordering::Relaxed);
                 rs.process(&mono, &mut acc);
                 let to = *mac_addr.lock().unwrap();
                 while acc.len() >= FRAMES {
@@ -248,6 +258,7 @@ impl Engine {
                     seq += 1;
                     if let Some(to) = to {
                         let _ = sock.send_to(&crypto.seal(K_MIC, seq, &frame16), to);
+                        MIC_SENT.fetch_add(1, Ordering::Relaxed);
                     }
                 }
             };
@@ -255,6 +266,7 @@ impl Engine {
             s.play().map_err(|e| e.to_string())?;
             info!("audio: {} ({} Hz, {} ch) -> Mac microphone", dev.name().unwrap_or_default(), rate, ch);
             in_stream = Some(s);
+            MIC_RUNNING.store(true, Ordering::Relaxed);
         }
 
         Ok(Engine { stop, _out: out_stream, _inp: in_stream, rx_thread })
@@ -262,6 +274,8 @@ impl Engine {
 
     fn stop(mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        MIC_RUNNING.store(false, Ordering::Relaxed);
+        MAC_HEARD.store(false, Ordering::Relaxed);
         self._out = None;
         self._inp = None;
         if let Some(t) = self.rx_thread.take() {
@@ -276,7 +290,7 @@ fn err_cb(e: cpal::StreamError) {
 }
 
 /// Build an output stream for any sample format, converting from f32.
-fn build_output(
+pub(crate) fn build_output(
     dev: &cpal::Device,
     config: &cpal::StreamConfig,
     fmt: cpal::SampleFormat,
@@ -315,7 +329,7 @@ fn build_output(
     r.map_err(|e| e.to_string())
 }
 
-fn build_input(
+pub(crate) fn build_input(
     dev: &cpal::Device,
     config: &cpal::StreamConfig,
     fmt: cpal::SampleFormat,
@@ -353,6 +367,7 @@ fn build_input(
 /// Recording devices for the panel: (names, default name).  Listed in the
 /// background when a panel opens; WASAPI enumeration takes a moment.
 static INPUTS: Mutex<(Vec<String>, String)> = Mutex::new((Vec::new(), String::new()));
+static OUTPUTS: Mutex<(Vec<String>, String)> = Mutex::new((Vec::new(), String::new()));
 
 pub fn list_inputs_async(shared: &Arc<Shared>) {
     let sh = shared.clone();
@@ -361,11 +376,19 @@ pub fn list_inputs_async(shared: &Arc<Shared>) {
         let names: Vec<String> = host.input_devices().map(|it| it.filter_map(|d| d.name().ok()).collect()).unwrap_or_default();
         let def = host.default_input_device().and_then(|d| d.name().ok()).unwrap_or_default();
         *INPUTS.lock().unwrap() = (names, def);
+        let names: Vec<String> = host.output_devices().map(|it| it.filter_map(|d| d.name().ok()).collect()).unwrap_or_default();
+        let def = host.default_output_device().and_then(|d| d.name().ok()).unwrap_or_default();
+        *OUTPUTS.lock().unwrap() = (names, def);
         sh.tray_refresh();
     });
 }
 
 pub fn inputs_json() -> serde_json::Value {
     let (names, def) = INPUTS.lock().unwrap().clone();
+    serde_json::json!({ "list": names, "default": def })
+}
+
+pub fn outputs_json() -> serde_json::Value {
+    let (names, def) = OUTPUTS.lock().unwrap().clone();
     serde_json::json!({ "list": names, "default": def })
 }
