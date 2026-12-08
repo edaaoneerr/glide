@@ -774,7 +774,7 @@ function renderHome(here, mons) {
     $("micsel").innerHTML = opts.join("");
   });
   $("micsel").onchange = () => send({ cmd: "audio_input", name: $("micsel").value });
-  $("miclvlrow").hidden = !A.mic_here;
+  $("miclvlrow").hidden = true; // one level meter is enough: it lives in Sound test
   $("micblock").hidden = !(A.mic_blocked && A.mic === "mac" && S.connected);
   $("micprivbtn").onclick = () => send({ cmd: "mic_privacy" });
   if (A.mic_here) {
@@ -1203,10 +1203,10 @@ function renderTest(here) {
       else send({ cmd: TEST.tab === "in" ? "audio_input" : "audio_output", name: r.key });
     };
   });
-  $("k_recv").hidden = here !== "mac";
-  $("k_send").hidden = here === "mac";
-  $("sendinfo").hidden = here === "mac";
-  $("k_apps").hidden = here !== "mac";
+  // One meter only (the selected input).  Details stay in the diagnostics.
+  $("k_recv").hidden = true;
+  $("k_send").hidden = true;
+  $("k_apps").hidden = true;
   $("r_monitor").hidden = false;
   $("r_record").hidden = true;
   $("hear").classList.toggle("on", TEST.monitor);
@@ -1219,16 +1219,18 @@ function onLevel(L) {
   if (!TEST.open) return;
   meter($("m_in"), L.input);
   if ("recv" in L) meter($("m_recv"), L.recv);
+  // Only speak up when something is wrong.
   if ("sending" in L) {
-    meter($("m_send"), L.sending && L.mac_heard ? L.sending_level : null);
-    $("sendinfo").textContent = !L.sending ? t("send_off") : !L.mac_heard ? t("send_nomac") : t("send_ok").replace("{n}", L.sent);
-    $("sendinfo").style.color = L.sending && L.mac_heard ? "" : "var(--orange)";
+    const bad = L.sending && !L.mac_heard;
+    $("sendinfo").hidden = !bad;
+    $("sendinfo").textContent = bad ? t("send_nomac") : "";
+    $("sendinfo").style.color = "var(--orange)";
   }
-  if ("apps" in L) {
-    meter($("m_apps"), L.apps);
+  if ("bridge" in L) {
     const ai = $("appsinfo");
-    ai.hidden = L.apps != null;
-    ai.textContent = !L.bridge ? t("apps_nodrv") : t("apps_idle");
+    ai.hidden = L.bridge;
+    ai.textContent = L.bridge ? "" : t("apps_nodrv");
+    ai.style.color = "var(--orange)";
   }
   if ("rec" in L) {
     $("recbtn").disabled = L.rec !== 0;

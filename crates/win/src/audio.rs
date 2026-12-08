@@ -34,6 +34,9 @@ pub static MAC_HEARD: AtomicBool = AtomicBool::new(false);
 pub static MIC_SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static MIC_PEAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub static MIC_RUNNING: AtomicBool = AtomicBool::new(false);
+/// A Mac app records from the virtual microphone (from the Mac's keepalive):
+/// the headset microphone is captured only then.
+static MIC_WANTED: AtomicBool = AtomicBool::new(false);
 
 fn tx() -> &'static Mutex<Sender<Cmd>> {
     TX.get_or_init(|| {
@@ -42,7 +45,17 @@ fn tx() -> &'static Mutex<Sender<Cmd>> {
             .name("audio".into())
             .spawn(move || {
                 let mut eng: Option<Engine> = None;
-                while let Ok(c) = rx.recv() {
+                loop {
+                    let c = match rx.recv_timeout(Duration::from_millis(50)) {
+                        Ok(c) => c,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if let Some(e) = eng.as_mut() {
+                                e.sync_mic();
+                            }
+                            continue;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
                     // Always tear down first: streams are rebuilt on any change.
                     if let Some(e) = eng.take() {
                         e.stop();
@@ -171,6 +184,7 @@ struct Engine {
     stop: Arc<AtomicBool>,
     _out: Option<cpal::Stream>,
     _inp: Option<cpal::Stream>,
+    inp_on: bool,
     rx_thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -206,6 +220,8 @@ impl Engine {
                         }
                         if kind == K_MAC_OUT {
                             jitter.lock().unwrap().push(seq, &s);
+                        } else if kind == K_HELLO {
+                            MIC_WANTED.store(s.first().map_or(true, |&v| v != 0), Ordering::Relaxed);
                         }
                     }
                 })
@@ -284,18 +300,41 @@ impl Engine {
                     }
                 }
             };
+            // Built now, started only while a Mac app records (sync_mic).
             let s = build_input(&dev, &config, sc.sample_format(), take)?;
-            s.play().map_err(|e| e.to_string())?;
-            info!("audio: {} ({} Hz, {} ch) -> Mac microphone", dev.name().unwrap_or_default(), rate, ch);
+            info!("audio: {} ({} Hz, {} ch) -> Mac microphone (when a Mac app records)", dev.name().unwrap_or_default(), rate, ch);
             in_stream = Some(s);
-            MIC_RUNNING.store(true, Ordering::Relaxed);
         }
 
-        Ok(Engine { stop, _out: out_stream, _inp: in_stream, rx_thread })
+        let mut e = Engine { stop, _out: out_stream, _inp: in_stream, inp_on: false, rx_thread };
+        e.sync_mic();
+        Ok(e)
+    }
+
+    /// Capture the microphone only while the Mac wants it.
+    fn sync_mic(&mut self) {
+        let Some(s) = self._inp.as_ref() else { return };
+        let want = MIC_WANTED.load(Ordering::Relaxed) || MIC_TONE.load(Ordering::Relaxed) > 0;
+        if want == self.inp_on {
+            return;
+        }
+        let r = if want { s.play().map_err(|e| e.to_string()) } else { s.pause().map_err(|e| e.to_string()) };
+        match r {
+            Ok(()) => {
+                self.inp_on = want;
+                MIC_RUNNING.store(want, Ordering::Relaxed);
+                info!("audio: microphone capture {}", if want { "on (a Mac app records)" } else { "off" });
+            }
+            Err(e) => {
+                warn!("audio: microphone {}: {e}", if want { "start" } else { "pause" });
+                self.inp_on = want; // don't retry every 50 ms
+            }
+        }
     }
 
     fn stop(mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        MIC_WANTED.store(false, Ordering::Relaxed);
         MIC_RUNNING.store(false, Ordering::Relaxed);
         MAC_HEARD.store(false, Ordering::Relaxed);
         self._out = None;

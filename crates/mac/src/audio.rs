@@ -494,11 +494,18 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
     {
         let ka = sh.clone();
         eng.threads.push(std::thread::spawn(move || {
+            // Also says whether a Mac app records from the virtual mic:
+            // Windows opens the headset microphone only while one does.
             let mut seq = 0u64;
+            let mut last: Option<(bool, std::time::Instant)> = None;
             while !ka.stop.load(Ordering::Relaxed) {
-                seq += 1;
-                let _ = ka.sock.send_to(&ka.crypto.seal(K_HELLO, seq, &[]), ka.to);
-                std::thread::sleep(Duration::from_millis(500));
+                let want = crate::micbridge::app_recording();
+                if last.map_or(true, |(w, t)| w != want || t.elapsed() >= Duration::from_millis(500)) {
+                    seq += 1;
+                    let _ = ka.sock.send_to(&ka.crypto.seal(K_HELLO, seq, &[want as i16]), ka.to);
+                    last = Some((want, std::time::Instant::now()));
+                }
+                std::thread::sleep(Duration::from_millis(50));
             }
         }));
     }
@@ -715,7 +722,10 @@ unsafe extern "C" fn tap_proc(
             *d = f32_to_i16(s);
         }
         c.seq += 1;
-        let _ = c.sh.sock.send_to(&c.sh.crypto.seal(K_MAC_OUT, c.seq, &c.frame), c.sh.to);
+        // Nothing playing on the Mac: send nothing (Windows plays silence).
+        if c.frame.iter().any(|&v| v != 0) {
+            let _ = c.sh.sock.send_to(&c.sh.crypto.seal(K_MAC_OUT, c.seq, &c.frame), c.sh.to);
+        }
     }
     0
 }

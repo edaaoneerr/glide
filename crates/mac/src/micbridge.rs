@@ -150,6 +150,11 @@ pub fn state_json() -> serde_json::Value {
     }
 }
 
+/// An app (or the sound test) records from the virtual microphone now.
+pub fn app_recording() -> bool {
+    peer().map_or(false, |(_, s)| s.running)
+}
+
 /// Peak of what the driver handed to apps in the last half second (0..100),
 /// None when no app records from it.
 pub fn delivered_peak() -> Option<u32> {

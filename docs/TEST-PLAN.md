@@ -107,3 +107,10 @@ Fresh install (rename/move `%APPDATA%\monkvm` aside first):
   talk: "From Windows" and "Reaching Mac apps" both move and you hear yourself.
 - Remote check: create `mictest.request` in the Windows config folder. Windows sends a
   440 Hz tone as the mic for 4 s; `diag-mac.txt` gets a `probe:` line (peak > 0 = works).
+
+## 0.1.58: microphone only while used
+
+- Windows captures the headset mic (and sends packets) only while a Mac app records
+  from the virtual microphone; the Mac's keepalive carries that flag. Starts within ~0.5 s.
+- The Mac sends no headset-sound packets while it plays nothing.
+- Panel: one level meter (Sound test → Input); warnings only when something is wrong.
