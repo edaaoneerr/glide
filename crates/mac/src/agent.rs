@@ -253,8 +253,11 @@ fn session(host: &str, key: &[u8; 32], hb: u64) -> Result<(), String> {
             crate::audio::set_host_ip(None);
             e.to_string()
         })?;
-        let m: HostMsg = proto::decode(&b)?;
-        handle(m);
+        // Unknown messages (a newer Windows build) are skipped, not fatal.
+        match proto::decode::<HostMsg>(&b) {
+            Ok(m) => handle(m),
+            Err(e) => warn!("skipped message: {e}"),
+        }
     }
 }
 
@@ -348,5 +351,6 @@ fn handle(m: HostMsg) {
         }
         HostMsg::Status { text } => set_status(|s| s.host_status = text),
         HostMsg::DiagRequest => send(AgentMsg::Diag { text: crate::diag() }),
+        HostMsg::Power { on, idle_secs } => crate::power::handle(on, idle_secs),
     }
 }

@@ -89,6 +89,8 @@ extern "C" {
         size: *mut u32,
         out: *mut c_void,
     ) -> OSStatus;
+    fn AudioObjectSetPropertyData(obj: AudioObjectID, addr: *const PropAddr, qsize: u32, q: *const c_void, size: u32, data: *const c_void)
+        -> OSStatus;
     fn AudioObjectGetPropertyDataSize(obj: AudioObjectID, addr: *const PropAddr, qsize: u32, q: *const c_void, size: *mut u32)
         -> OSStatus;
     fn AudioHardwareCreateAggregateDevice(desc: Id, out: *mut AudioObjectID) -> OSStatus;
@@ -252,6 +254,71 @@ unsafe impl Send for Engine {}
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
 /// Last routes from the host (re-applied after installing the driver).
+/// The default input before we made "monkvm Mikrofon" the default, to put
+/// it back when the microphone goes back to Windows.
+static PREV_INPUT: Mutex<Option<AudioObjectID>> = Mutex::new(None);
+const SCOPE_IN: u32 = fourcc(b"inpt");
+
+unsafe fn find_input_device(want: &str) -> Option<AudioObjectID> {
+    let w = want.to_lowercase();
+    devices().into_iter().find(|&d| {
+        let name = get_string(d, b"lnam").unwrap_or_default().to_lowercase();
+        let a = addr(b"slay", SCOPE_IN);
+        let mut n = 0u32;
+        name.contains(&w) && AudioObjectGetPropertyDataSize(d, &a, 0, std::ptr::null(), &mut n) == 0 && n > 8
+    })
+}
+
+unsafe fn set_default_input(dev: AudioObjectID) -> bool {
+    let a = addr(b"dIn ", GLOBAL);
+    AudioObjectSetPropertyData(SYSTEM, &a, 0, std::ptr::null(), 4, &dev as *const _ as _) == 0
+}
+
+/// Make the monkvm microphone the Mac's default input, so apps (and macOS,
+/// which otherwise likes to pick an iPhone nearby) use it.
+fn take_default_input() {
+    unsafe {
+        let Some(ours) = find_input_device("monkvm") else { return };
+        let cur = get_u32(SYSTEM, b"dIn ").unwrap_or(0);
+        if cur == ours {
+            return;
+        }
+        if set_default_input(ours) {
+            *PREV_INPUT.lock().unwrap() = Some(cur).filter(|&c| c != 0);
+            info!("audio: monkvm Mikrofon is now the default input");
+        }
+    }
+}
+
+fn restore_default_input() {
+    let Some(prev) = PREV_INPUT.lock().unwrap().take() else { return };
+    unsafe {
+        let ours = find_input_device("monkvm");
+        if get_u32(SYSTEM, b"dIn ") == ours && set_default_input(prev) {
+            info!("audio: default input restored");
+        }
+    }
+}
+
+/// Microphone signal from Windows, for the panel: (when, peak 0..100).
+static MIC_SEEN: Mutex<Option<(std::time::Instant, u32)>> = Mutex::new(None);
+
+fn note_mic(s: &[i16]) {
+    let peak = s.iter().map(|v| v.unsigned_abs() as u32).max().unwrap_or(0) * 100 / 32768;
+    let mut m = MIC_SEEN.lock().unwrap();
+    let now = std::time::Instant::now();
+    match m.as_mut() {
+        // keep the loudest value of the last half second
+        Some((t, p)) if now.duration_since(*t) < Duration::from_millis(500) => *p = (*p).max(peak),
+        _ => *m = Some((now, peak)),
+    }
+}
+
+/// For the panel: None = no microphone data in the last 2 s, else peak 0..100.
+pub fn mic_level() -> Option<u32> {
+    MIC_SEEN.lock().unwrap().filter(|(t, _)| t.elapsed() < Duration::from_secs(2)).map(|(_, p)| p)
+}
+
 static LAST: Mutex<Option<(Routes, Vec<u8>, u16, u32, String)>> = Mutex::new(None);
 
 const MIC_DRIVER_PORT: u16 = 24815;
@@ -306,6 +373,11 @@ pub fn set_host_ip(ip: Option<IpAddr>) {
 }
 
 pub fn stop() {
+    halt();
+    restore_default_input();
+}
+
+fn halt() {
     if let Some(e) = ENGINE.lock().unwrap().take() {
         e.stop();
     }
@@ -323,7 +395,12 @@ fn state(ok: bool, text: String) {
 /// Apply routes from the host.
 pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: &str) {
     *LAST.lock().unwrap() = Some((routes.clone(), key.to_vec(), port, buffer_ms, mic_device.to_string()));
-    stop();
+    halt();
+    if routes.mic_to_mac && mic_driver_installed() {
+        take_default_input();
+    } else {
+        restore_default_input();
+    }
     if !routes.any() {
         return;
     }
@@ -367,6 +444,7 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
                 while !rx.stop.load(Ordering::Relaxed) {
                     let Ok((n, _)) = rx.sock.recv_from(&mut buf) else { continue };
                     if let Some((K_MIC, _, s)) = rx.crypto.open(&buf[..n]) {
+                        note_mic(&s);
                         pcm.clear();
                         for v in &s {
                             pcm.extend_from_slice(&v.to_le_bytes());
@@ -383,6 +461,7 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
                 while !rx.stop.load(Ordering::Relaxed) {
                     let Ok((n, _)) = rx.sock.recv_from(&mut buf) else { continue };
                     if let Some((K_MIC, seq, s)) = rx.crypto.open(&buf[..n]) {
+                        note_mic(&s);
                         rx.mic.lock().unwrap().push(seq, &s);
                     }
                 }

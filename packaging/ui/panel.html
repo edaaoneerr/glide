@@ -178,7 +178,9 @@ select { cursor: pointer; max-width: 150px; }
   border: 0.5px solid var(--line); box-shadow: 0 1px 0 var(--line); min-width: 20px; text-align: center;
 }
 .keys.rec kbd { background: rgba(10,132,255,.16); color: var(--accent); }
-.hk-desc { font-size: 12px; color: var(--sub); flex-basis: 100%; margin-top: -2px; }
+.hk-desc { font-size: 12px; color: var(--sub); flex-basis: 100%; margin-top: -2px; list-style: none; }
+.hk-desc li { padding-left: 12px; position: relative; line-height: 1.5; }
+.hk-desc li::before { content: ""; position: absolute; left: 2px; top: .62em; width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: .7; }
 .hk-desc.bad { color: var(--orange); }
 .chev { background: none; border: 0; color: var(--sub); cursor: pointer; padding: 4px; border-radius: 6px; display: grid; place-items: center; }
 .chev svg { width: 14px; height: 14px; transition: transform .15s; }
@@ -284,6 +286,10 @@ html:not(.embedded) .sheet { border-radius: 14px; }
             <div class="grow"><span data-t="mic"></span><small id="micsub"></small></div>
             <div class="seg" id="amic"><button data-v="win">Windows</button><button data-v="mac">Mac</button></div>
           </div>
+          <div id="micdev" style="width:100%;margin-top:6px" hidden>
+            <div class="kv"><span data-t="win_mic"></span><div class="v"><select id="micsel" style="max-width:190px"></select></div></div>
+            <div class="kv" id="miclvlrow" hidden><span data-t="mic_signal"></span><div class="v"><span id="miclvl" class="sub"></span></div></div>
+          </div>
           <div class="row" id="micinst" hidden>
             <div class="grow"><span data-t="mic_missing"></span><small data-t="mic_missing_sub"></small></div>
             <button class="btn small primary" id="micbtn" data-t="install"></button>
@@ -343,6 +349,15 @@ html:not(.embedded) .sheet { border-radius: 14px; }
           <div class="ico" style="background:#34c759"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"/></svg></div>
           <div class="grow"><span data-t="autostart"></span><small data-t="autostart_sub"></small></div>
           <button class="tg" id="autotg"></button>
+        </div>
+        <div class="row stack" id="powerrow">
+          <div class="ico" style="background:#1c1c1f"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></div>
+          <div class="grow"><span data-t="power"></span><small data-t="power_sub"></small></div>
+          <div class="seg" id="powerseg"><button data-v="off" data-t="power_off"></button><button data-v="windows" data-t="power_win"></button><button data-v="custom" data-t="power_custom"></button></div>
+          <div id="powermin" style="display:flex;align-items:center;gap:8px;width:100%;margin-top:8px" hidden>
+            <span class="sub" style="flex:1" data-t="power_after"></span>
+            <select id="powersel"></select>
+          </div>
         </div>
       </div>
 
@@ -457,7 +472,7 @@ const STR = {
     no_monitors: "No external monitor found. Plug one in, then Settings → Detect monitors again.",
     hk_hint: "Click a shortcut and press the new keys (Esc cancels). Open a row to choose what it does.",
     hk_add: "Add hotkey", press_keys: "Press keys…", run: "Run", delete: "Delete",
-    keep: "keep", toggle: "switch", dynamic: "follows the cursor", kbm: "Keyboard/mouse", headset_short: "Headset",
+    keep: "keep", toggle: "the other one (⇄)", dynamic: "follows the cursor", kbm: "Keyboard/mouse", headset_short: "Headset",
     to_win: "→ Windows", to_mac: "→ Mac", toggle_s: "switch", kbm_to: "keyboard/mouse", nothing: "does nothing yet",
     invalid: "invalid — check config.toml",
     appearance: "Appearance", language: "Language", theme: "Theme", auto: "Auto", system: "System", light: "Light", dark: "Dark",
@@ -468,6 +483,11 @@ const STR = {
     open_config: "Config file", open_logs: "Logs", diag: "Diagnostics", quit: "Quit",
     pair_request: "Pairing request", pair_same: "Accept if the other computer shows the same code.", reject: "Reject", close: "Close", accept: "Accept",
     main: "main", unknown: "?",
+    l_show: "{m} monitor → {c}", l_toggle: "{m} monitor → the other computer (Windows ⇄ Mac)", l_kbm: "Keyboard and mouse go to {c}",
+    l_dyn: "Keyboard and mouse follow the monitor under the cursor", l_audio: "Headset sound: {c}", l_audio_t: "Headset sound switches",
+    power: "Turn monitors off together", power_sub: "When you are away, both computers turn their displays off, so a monitor wired to both really goes dark (good for OLED). Any input wakes both.",
+    power_off: "Off", power_win: "Windows timer", power_custom: "Custom", power_after: "After this long without input on either computer", min: "min",
+    win_mic: "Microphone on Windows", default_dev: "Windows default", mic_signal: "Signal reaching the Mac", no_signal: "none — check the microphone on Windows",
     updates: "Updates", check_now: "Check", channel: "Channel", channel_sub: "Beta also offers test builds of new changes",
     stable: "Stable", beta: "Beta", other_version: "Install another version", other_version_sub: "Go back to an earlier build at any time. Your settings stay (a copy is saved in backups/).",
     up_to_date: "Up to date", version_l: "Version", test_build: "test build",
@@ -499,7 +519,7 @@ const STR = {
     no_monitors: "Harici monitör bulunamadı. Bir monitör tak, sonra Ayarlar → Monitörleri yeniden algıla.",
     hk_hint: "Kısayola tıkla ve yeni tuşlara bas (Esc iptal). Ne yapacağını seçmek için satırı aç.",
     hk_add: "Kısayol ekle", press_keys: "Tuşlara bas…", run: "Çalıştır", delete: "Sil",
-    keep: "aynı kalsın", toggle: "değiştir", dynamic: "imleci takip eder", kbm: "Klavye/fare", headset_short: "Kulaklık",
+    keep: "aynı kalsın", toggle: "öbür bilgisayar (⇄)", dynamic: "imleci takip eder", kbm: "Klavye/fare", headset_short: "Kulaklık",
     to_win: "→ Windows", to_mac: "→ Mac", toggle_s: "değiştir", kbm_to: "klavye/fare", nothing: "henüz bir şey yapmıyor",
     invalid: "geçersiz — config.toml'u kontrol et",
     appearance: "Görünüm", language: "Dil", theme: "Tema", auto: "Otomatik", system: "Sistem", light: "Açık", dark: "Koyu",
@@ -510,6 +530,11 @@ const STR = {
     open_config: "Ayar dosyası", open_logs: "Kayıtlar", diag: "Teşhis raporu", quit: "Çıkış",
     pair_request: "Eşleşme isteği", pair_same: "Diğer bilgisayardaki kodla aynıysa onayla.", reject: "Reddet", close: "Kapat", accept: "Onayla",
     main: "ana", unknown: "?",
+    l_show: "{m} monitörü → {c}", l_toggle: "{m} monitörü → öbür bilgisayara geçer (Windows ⇄ Mac)", l_kbm: "Klavye ve fare → {c}",
+    l_dyn: "Klavye ve fare, imlecin olduğu monitörü takip eder", l_audio: "Kulaklık sesi: {c}", l_audio_t: "Kulaklık sesi değişir",
+    power: "Monitörleri birlikte kapat", power_sub: "Uzaktayken iki bilgisayar da ekranlarını kapatır; iki bilgisayara bağlı monitör de gerçekten kararır (OLED için iyi). Herhangi bir girdi ikisini de uyandırır.",
+    power_off: "Kapalı", power_win: "Windows süresi", power_custom: "Özel", power_after: "İki bilgisayarda da bu kadar süre girdi olmazsa", min: "dk",
+    win_mic: "Windows'taki mikrofon", default_dev: "Windows varsayılanı", mic_signal: "Mac'e gelen sinyal", no_signal: "yok — Windows'taki mikrofonu kontrol et",
     updates: "Güncellemeler", check_now: "Denetle", channel: "Kanal", channel_sub: "Beta, yeni değişikliklerin test sürümlerini de getirir",
     stable: "Kararlı", beta: "Beta", other_version: "Başka bir sürüm kur", other_version_sub: "İstediğin an eski bir sürüme dönebilirsin. Ayarların kalır (bir kopyası backups/ klasörüne kaydedilir).",
     up_to_date: "Güncel", version_l: "Sürüm", test_build: "test sürümü",
@@ -634,6 +659,23 @@ function renderHome(here, mons) {
   seg($("amic"), A.mic, S.connected, (v) => send({ cmd: "audio", mic: v }));
   $("outsub").textContent = { mac: t("out_both"), maconly: t("out_maconly") }[A.output] || t("out_win");
   $("micsub").textContent = A.mic === "mac" ? t("mic_mac") : t("mic_win");
+  const WI = A.win_inputs || {};
+  $("micdev").hidden = A.mic !== "mac" || !S.connected;
+  rebuild("micsel", $("micsel"), [WI, A.win_input, LANG], () => {
+    const list = WI.list || [];
+    const cur = A.win_input || "";
+    const opts = [`<option value="" ${cur ? "" : "selected"}>${esc(t("default_dev"))}${WI.default ? " (" + esc(WI.default) + ")" : ""}</option>`]
+      .concat(list.map((n) => `<option value="${esc(n)}" ${cur && n.toLowerCase().includes(cur.toLowerCase()) ? "selected" : ""}>${esc(n)}</option>`));
+    if (cur && !list.some((n) => n.toLowerCase().includes(cur.toLowerCase()))) opts.push(`<option selected>${esc(cur)}</option>`);
+    $("micsel").innerHTML = opts.join("");
+  });
+  $("micsel").onchange = () => send({ cmd: "audio_input", name: $("micsel").value });
+  $("miclvlrow").hidden = !A.mic_here;
+  if (A.mic_here) {
+    const lv = A.mic_level;
+    $("miclvl").textContent = lv == null ? t("no_signal") : "▮".repeat(Math.max(1, Math.round(lv / 20))) + "▯".repeat(5 - Math.max(1, Math.round(lv / 20)));
+    $("miclvl").style.color = lv == null ? "var(--orange)" : "var(--green)";
+  }
   $("micinst").hidden = !(here === "mac" && S.mic_driver === false);
   $("micbtn").onclick = () => send({ cmd: "install_mic" });
   $("anote").hidden = !A.note;
@@ -800,19 +842,24 @@ function renderMonitors(here, mons) {
   });
 }
 
-function hkDesc(h, mons) {
-  if (h.bind == null) return { text: t("invalid"), bad: true };
-  const parts = [];
+// What a hotkey does, one line per effect (monitor names come from the
+// person's own config).
+function hkLines(h, mons) {
+  if (h.bind == null) return { lines: [t("invalid")], bad: true };
+  const L = [];
   for (const m of mons) {
     const op = (h.sources || {})[m.name];
-    if (op === "win") parts.push(`${m.name} ${t("to_win")}`);
-    else if (op === "mac") parts.push(`${m.name} ${t("to_mac")}`);
-    else if (op === "toggle") parts.push(`${m.name} ${t("toggle_s")}`);
+    if (op === "win") L.push(t("l_show").replace("{m}", m.name).replace("{c}", "Windows"));
+    else if (op === "mac") L.push(t("l_show").replace("{m}", m.name).replace("{c}", "Mac"));
+    else if (op === "toggle") L.push(t("l_toggle").replace("{m}", m.name));
   }
-  if (h.control === "win") parts.push(`${t("kbm_to")} ${t("to_win")}`);
-  if (h.control === "mac") parts.push(`${t("kbm_to")} ${t("to_mac")}`);
-  if (h.audio_output) parts.push(`${t("headset_short")}: ${h.audio_output}`);
-  return { text: parts.join(", ") || t("nothing"), bad: false };
+  if (h.control === "win") L.push(t("l_kbm").replace("{c}", "Windows"));
+  else if (h.control === "mac") L.push(t("l_kbm").replace("{c}", "Mac"));
+  else if (h.control === "dynamic" && L.length) L.push(t("l_dyn"));
+  if (h.audio_output === "win") L.push(t("l_audio").replace("{c}", "Windows"));
+  else if (h.audio_output === "mac") L.push(t("l_audio").replace("{c}", t("both")));
+  else if (h.audio_output === "toggle") L.push(t("l_audio_t"));
+  return { lines: L.length ? L : [t("nothing")], bad: false };
 }
 
 function sel(name, value, opts) {
@@ -833,7 +880,7 @@ function renderHotkeys(here, mons) {
       const r = document.createElement("div");
       r.className = "row stack";
       const rec = recording === h.index;
-      const d = hkDesc(h, mons);
+      const d = hkLines(h, mons);
       const open = openHk === h.index;
       let ed = "";
       if (open) {
@@ -843,7 +890,7 @@ function renderHotkeys(here, mons) {
         rows.push(`<div class="kv"><span>${esc(t("headset_short"))}</span><div class="v">${sel("audio_output", h.audio_output || "keep", [["keep", t("keep")], ["win", "Windows"], ["mac", t("both")], ["toggle", t("toggle")]])}</div></div>`);
         ed = `<div class="hked">${rows.join("")}<div class="btns" style="justify-content:flex-end"><button class="btn small danger" data-del>${esc(t("delete"))}</button></div></div>`;
       }
-      r.innerHTML = `<span class="keys${rec ? " rec" : ""}">${rec ? `<kbd>${esc(t("press_keys"))}</kbd>` : keysHtml(h.keys)}</span><div class="grow"></div><button class="linkbtn" data-run ${(S.connected || here === "win") && h.bind != null ? "" : "disabled"}>${esc(t("run"))}</button><button class="chev${open ? " open" : ""}" data-open>${CHEV}</button><div class="hk-desc${d.bad ? " bad" : ""}">${esc(d.text)}</div>${ed}`;
+      r.innerHTML = `<span class="keys${rec ? " rec" : ""}">${rec ? `<kbd>${esc(t("press_keys"))}</kbd>` : keysHtml(h.keys)}</span><div class="grow"></div><button class="linkbtn" data-run ${(S.connected || here === "win") && h.bind != null ? "" : "disabled"}>${esc(t("run"))}</button><button class="chev${open ? " open" : ""}" data-open>${CHEV}</button><ul class="hk-desc${d.bad ? " bad" : ""}">${d.lines.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>${ed}`;
       r.querySelector(".keys").onclick = () => { recording = rec ? -1 : h.index; render(); };
       r.querySelector("[data-run]").onclick = () => send({ cmd: "run", index: h.index });
       r.querySelector("[data-open]").onclick = () => { openHk = open ? -1 : h.index; render(); };
@@ -876,6 +923,18 @@ function renderSettings(here) {
   seg($("themeseg"), P.theme || "", true, (v) => { S.prefs = Object.assign({}, P, { theme: v }); send({ cmd: "ui_pref", theme: v }); render(); });
   $("autotg").classList.toggle("on", !!S.autostart);
   $("autotg").onclick = () => send({ cmd: "autostart" });
+  const PW = S.power || null;
+  $("powerrow").hidden = !PW || (here === "mac" && !S.connected);
+  if (PW) {
+    seg($("powerseg"), PW.mode, true, (v) => { PW.mode = v; send({ cmd: "power", mode: v }); render(); });
+    $("powermin").hidden = PW.mode !== "custom";
+    rebuild("powersel", $("powersel"), [PW.minutes, LANG], () => {
+      const opts = [1, 2, 3, 5, 10, 15, 20, 30, 45, 60];
+      if (!opts.includes(PW.minutes)) opts.push(PW.minutes);
+      $("powersel").innerHTML = opts.sort((a, b) => a - b).map((m) => `<option value="${m}" ${m === PW.minutes ? "selected" : ""}>${m} ${esc(t("min"))}</option>`).join("");
+    });
+    $("powersel").onchange = () => send({ cmd: "power", mode: "custom", minutes: +$("powersel").value });
+  }
   $("pair_win").hidden = here !== "win";
   $("pair_mac").hidden = here !== "mac";
   $("redetect_row").hidden = here !== "win";

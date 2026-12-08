@@ -241,7 +241,10 @@ fn on_ipc(body: &str) {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else { return };
     let Some(sh) = SHARED.with(|s| s.borrow().clone()) else { return };
     match v["cmd"].as_str() {
-        Some("ready") => push_state(),
+        Some("ready") => {
+            crate::audio::list_inputs_async(&sh);
+            push_state()
+        }
         Some("close") => hide(),
         _ => crate::hub::ui_command(&sh, &v, false),
     }

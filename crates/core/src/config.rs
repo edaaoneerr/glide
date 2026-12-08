@@ -27,6 +27,26 @@ pub struct Config {
     pub layout_editor: Editor,
     pub audio: AudioCfg,
     pub windows: WindowsOpts,
+    pub power: PowerCfg,
+}
+
+/// Turning the monitors off together.  A monitor connected to both
+/// computers only sleeps when neither sends a picture, so when one computer
+/// turns its displays off the other one is told to do the same.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PowerCfg {
+    /// "off" (each computer on its own), "windows" (follow the display
+    /// timeout set in Windows) or "custom" (`minutes` without input on
+    /// either computer).
+    pub mode: String,
+    pub minutes: u32,
+}
+
+impl Default for PowerCfg {
+    fn default() -> Self {
+        PowerCfg { mode: "off".into(), minutes: 5 }
+    }
 }
 
 /// Windows desktop behaviour when a monitor shows the Mac.
@@ -355,6 +375,7 @@ impl Default for Config {
             layout_editor: Editor::default(),
             audio: AudioCfg::default(),
             windows: WindowsOpts::default(),
+            power: PowerCfg::default(),
             monitors: Vec::new(),
             hotkeys: default_hotkeys(&[]),
         }

@@ -208,6 +208,10 @@ pub unsafe fn render() {
     v["prefs"] = serde_json::to_value(monkvm_core::prefs::load(&agent::get().dir)).unwrap_or_default();
     v["host"] = agent::get().cfg.network.host.clone().into();
     v["update"] = crate::update::state_json();
+    if v["audio"].is_object() {
+        v["audio"]["mic_level"] = crate::audio::mic_level().into();
+        v["audio"]["mic_here"] = true.into();
+    }
     v["manual_error"] = MANUAL_ERR.lock().unwrap().clone().into();
     if let Some(n) = MIC_NOTE.lock().unwrap().clone() {
         v["audio"]["note"] = n.into();

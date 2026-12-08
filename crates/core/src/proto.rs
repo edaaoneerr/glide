@@ -41,6 +41,10 @@ pub enum HostMsg {
     Audio { routes: crate::audio::Routes, key: Vec<u8>, port: u16, buffer_ms: u32, mic_device: String },
     /// Panel state (JSON, see hub::ui_state) while the Mac panel is open.
     UiState { json: String },
+    /// Turn the displays off (`on` false) unless the Mac was used locally in
+    /// the last `idle_secs`, or wake them.  (Added in protocol 2 builds
+    /// >= 0.1.31; only sent when the feature is on.)
+    Power { on: bool, idle_secs: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

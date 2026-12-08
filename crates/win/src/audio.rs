@@ -349,3 +349,23 @@ fn build_input(
     };
     r.map_err(|e| e.to_string())
 }
+
+/// Recording devices for the panel: (names, default name).  Listed in the
+/// background when a panel opens; WASAPI enumeration takes a moment.
+static INPUTS: Mutex<(Vec<String>, String)> = Mutex::new((Vec::new(), String::new()));
+
+pub fn list_inputs_async(shared: &Arc<Shared>) {
+    let sh = shared.clone();
+    std::thread::spawn(move || {
+        let host = cpal::default_host();
+        let names: Vec<String> = host.input_devices().map(|it| it.filter_map(|d| d.name().ok()).collect()).unwrap_or_default();
+        let def = host.default_input_device().and_then(|d| d.name().ok()).unwrap_or_default();
+        *INPUTS.lock().unwrap() = (names, def);
+        sh.tray_refresh();
+    });
+}
+
+pub fn inputs_json() -> serde_json::Value {
+    let (names, def) = INPUTS.lock().unwrap().clone();
+    serde_json::json!({ "list": names, "default": def })
+}

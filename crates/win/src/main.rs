@@ -33,6 +33,8 @@ mod net_host;
 #[cfg(windows)]
 mod panel;
 #[cfg(windows)]
+mod power;
+#[cfg(windows)]
 mod shared;
 #[cfg(windows)]
 mod tray;
@@ -116,6 +118,7 @@ mod app {
             c.input = k.input.clone();
             c.audio = k.audio.clone();
             c.windows = k.windows.clone();
+            c.power = k.power.clone();
             c.detect = k.detect.clone();
             c.layout_editor = k.layout_editor.clone();
             let primary = c.mac.primary.clone();
@@ -353,6 +356,8 @@ mod app {
         std::thread::Builder::new().name("pairing".into()).spawn(move || crate::net_host::run_pairing(s)).unwrap();
         let s = shared.clone();
         std::thread::Builder::new().name("update".into()).spawn(move || crate::update::run(s)).unwrap();
+        let s = shared.clone();
+        std::thread::Builder::new().name("power".into()).spawn(move || crate::power::run(s)).unwrap();
 
         crate::tray::run(shared.clone()); // returns on quit
         quit(&shared);

@@ -180,7 +180,10 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
         AgentMsg::UiCommand { json } => {
             let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) else { return };
             match v["cmd"].as_str() {
-                Some("ready") => MAC_PANEL.store(true, Ordering::Relaxed),
+                Some("ready") => {
+                    MAC_PANEL.store(true, Ordering::Relaxed);
+                    crate::audio::list_inputs_async(&shared);
+                }
                 Some("closed") => {
                     MAC_PANEL.store(false, Ordering::Relaxed);
                     return;
@@ -575,7 +578,10 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
         "here": "win",
         "control": cname(shared.control()),
         "monitors": mons,
-        "audio": { "output": cfg.audio.output, "mic": cfg.audio.mic, "note": shared.audio_note.lock().unwrap().clone() },
+        "audio": {
+            "output": cfg.audio.output, "mic": cfg.audio.mic, "note": shared.audio_note.lock().unwrap().clone(),
+            "win_input": cfg.audio.win_input_device, "win_inputs": crate::audio::inputs_json(),
+        },
         "hotkeys": hotkeys,
         "autostart": crate::autostart::enabled(),
         "version": monkvm_core::VERSION,
@@ -584,6 +590,7 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
         "pairing": pairing,
         "error": shared.last_error.lock().unwrap().clone(),
         "prefs": monkvm_core::prefs::load(&shared.dir),
+        "power": { "mode": cfg.power.mode, "minutes": cfg.power.minutes },
     })
 }
 
@@ -767,6 +774,29 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
                 }
                 PROBING.store(false, Ordering::Relaxed);
                 sh.tray_refresh();
+            });
+        }
+        "mac_active" => crate::power::mac_active(shared),
+        "audio_input" => {
+            let name = v["name"].as_str().unwrap_or("").to_string();
+            edit_cfg(shared, |c| {
+                c.audio.win_input_device = name;
+                Ok(())
+            });
+            crate::audio::apply(shared);
+        }
+        "mac_busy" => crate::power::mac_busy(),
+        "power" => {
+            let mode = v["mode"].as_str().unwrap_or("off").to_string();
+            let minutes = v["minutes"].as_u64().map(|m| m.clamp(1, 240) as u32);
+            edit_cfg(shared, |c| {
+                if matches!(mode.as_str(), "off" | "windows" | "custom") {
+                    c.power.mode = mode;
+                }
+                if let Some(m) = minutes {
+                    c.power.minutes = m;
+                }
+                Ok(())
             });
         }
         "pair" => crate::net_host::pairing_answer(shared, v["accept"].as_bool().unwrap_or(false)),
