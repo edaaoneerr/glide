@@ -33,6 +33,7 @@ pub enum Event {
     Resumed,
     ReloadConfig,
     LocalClipboard(String),
+    LocalClipboardRich(monkvm_core::clip::ClipData),
     Quit,
 }
 
@@ -44,6 +45,8 @@ pub enum InputCmd {
     GoLocal { point: Option<(i32, i32)> },
     /// Layout/sources/connection changed: recompute clip + edge watching.
     Refresh,
+    /// Edge push / input from the Mac's own devices (reverse direction).
+    FromMac(AgentMsg),
     Quit,
 }
 
@@ -73,6 +76,8 @@ pub struct Shared {
     pub mac_cursor: Mutex<Option<(String, f64, f64)>>,
     pub last_error: Mutex<Option<String>>,
     pub clipboard_echo: Mutex<Option<String>>,
+    /// Problem reported by the Mac audio side (shown in the panel).
+    pub audio_note: Mutex<Option<String>>,
     pub stats: Stats,
     pub started: Instant,
     pub quitting: AtomicBool,
@@ -96,6 +101,9 @@ impl Shared {
 
     /// Queue a message for the Mac.  Never blocks; returns false when offline.
     pub fn send(&self, m: HostMsg) -> bool {
+        if matches!(m, HostMsg::Move { .. } | HostMsg::Key { .. } | HostMsg::Button { .. } | HostMsg::Wheel { .. }) {
+            crate::power::touch();
+        }
         match self.out.lock().unwrap().as_ref() {
             Some(tx) => tx.send(m).is_ok(),
             None => false,

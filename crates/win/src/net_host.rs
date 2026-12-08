@@ -111,6 +111,13 @@ fn handle(shared: Arc<Shared>, s: TcpStream, key: [u8; 32], peer: String) {
     loop {
         match reader.recv(Some(Duration::from_millis(hb * 6))) {
             Ok(b) => match proto::decode::<AgentMsg>(&b) {
+                // The Mac's own mouse/keyboard driving Windows: straight to
+                // the input thread, no hop through the hub (latency).
+                Ok(m @ (AgentMsg::RMove { .. }
+                | AgentMsg::RButton { .. }
+                | AgentMsg::RWheel { .. }
+                | AgentMsg::RKey { .. }
+                | AgentMsg::LocalEdge { .. })) => shared.input(InputCmd::FromMac(m)),
                 Ok(m) => shared.event(Event::Agent(m)),
                 Err(e) => warn!("bad message: {e}"),
             },
@@ -122,4 +129,126 @@ fn handle(shared: Arc<Shared>, s: TcpStream, key: [u8; 32], peer: String) {
             }
         }
     }
+}
+
+// ------------------------------------------------------------- pairing --
+
+struct Pending {
+    code: String,
+    name: String,
+    answer: mpsc::Sender<bool>,
+}
+
+static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
+
+/// For the panel: the request waiting for confirmation, if any.
+pub fn pairing_state() -> serde_json::Value {
+    match PENDING.lock().unwrap().as_ref() {
+        Some(p) => serde_json::json!({
+            "code": p.code,
+            "title": format!("“{}” eşleşmek istiyor", p.name),
+            "hint": "Mac'te görünen kod bununla aynıysa onayla.",
+            "can_accept": true,
+        }),
+        None => serde_json::Value::Null,
+    }
+}
+
+pub fn pairing_answer(shared: &Arc<Shared>, accept: bool) {
+    if let Some(p) = PENDING.lock().unwrap().take() {
+        let _ = p.answer.send(accept);
+    }
+    shared.tray_refresh();
+}
+
+/// Discovery responder (UDP) and pairing listener (TCP).  Both block in the
+/// kernel until a Mac asks: no CPU use while idle.
+pub fn run_pairing(shared: Arc<Shared>) {
+    let sh = shared.clone();
+    std::thread::Builder::new()
+        .name("discovery".into())
+        .spawn(move || {
+            let Ok(sock) = std::net::UdpSocket::bind(("0.0.0.0", net::DISCOVERY_PORT)) else {
+                warn!("discovery port {} busy", net::DISCOVERY_PORT);
+                return;
+            };
+            let mut buf = [0u8; 64];
+            loop {
+                let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
+                if sh.quitting.load(Ordering::Relaxed) {
+                    return;
+                }
+                if &buf[..n] != net::DISCOVER_ASK {
+                    continue;
+                }
+                let port = sh
+                    .cfg
+                    .read()
+                    .unwrap()
+                    .network
+                    .listen
+                    .rsplit(':')
+                    .next()
+                    .and_then(|p| p.parse::<u16>().ok())
+                    .unwrap_or(monkvm_core::DEFAULT_PORT);
+                let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into());
+                let mut reply = net::DISCOVER_REPLY.to_vec();
+                reply.extend_from_slice(format!(" {port} {name}").as_bytes());
+                let _ = sock.send_to(&reply, from);
+            }
+        })
+        .ok();
+
+    let Ok(l) = TcpListener::bind(("0.0.0.0", net::PAIR_PORT)) else {
+        warn!("pairing port {} busy", net::PAIR_PORT);
+        return;
+    };
+    for s in l.incoming() {
+        if shared.quitting.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(s) = s else { continue };
+        let sh = shared.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = pair_one(&sh, s) {
+                warn!("pairing: {e}");
+            }
+            PENDING.lock().unwrap().take();
+            sh.tray_refresh();
+        });
+    }
+}
+
+fn pair_one(shared: &Arc<Shared>, s: TcpStream) -> Result<(), String> {
+    use monkvm_core::proto::PairMsg;
+    let peer = s.peer_addr().map(|a| a.to_string()).unwrap_or_default();
+    let (mut r, mut w, code) = net::pair_accept(s).map_err(|e| e.to_string())?;
+    let b = r.recv(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
+    let PairMsg::Request { name } = proto::decode::<PairMsg>(&b)? else { return Err("unexpected".into()) };
+    let (tx, rx) = mpsc::channel();
+    {
+        let mut p = PENDING.lock().unwrap();
+        if p.is_some() {
+            let _ = w.send_msg(&PairMsg::Rejected);
+            return Err("another pairing is in progress".into());
+        }
+        *p = Some(Pending { code: code.clone(), name: name.clone(), answer: tx });
+    }
+    info!("pairing request from {name} ({peer}), code {code}");
+    crate::panel::show(shared);
+    let ok = rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false);
+    if !ok {
+        let _ = w.send_msg(&PairMsg::Rejected);
+        info!("pairing with {name} rejected");
+        return Ok(());
+    }
+    let (key, port) = {
+        let c = shared.cfg.read().unwrap();
+        let port = c.network.listen.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(monkvm_core::DEFAULT_PORT);
+        (c.network.key.clone(), port)
+    };
+    let host_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into());
+    w.send_msg(&PairMsg::Accepted { key, port, host_name }).map_err(|e| e.to_string())?;
+    info!("paired with {name}");
+    Ok(())
 }

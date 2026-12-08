@@ -1,6 +1,7 @@
 //! Menu bar item, Carbon hotkeys, display reconfiguration callback, confine
 //! tap and App Nap opt-out.  Everything here runs on the main thread.
 
+use monkvm_core::prefs::pick;
 use crate::agent;
 use crate::ffi::*;
 use monkvm_core::hotkey::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
@@ -12,8 +13,16 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NSRange {
+    location: usize,
+    length: usize,
+}
+
 static STATUS_ITEM: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static DELEGATE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+static MENU: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static HOTKEYS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 static TAP: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static DISPLAY_GEN: AtomicU64 = AtomicU64::new(0);
@@ -23,6 +32,8 @@ const TAG_LOGS: isize = 3;
 const TAG_PERMS: isize = 4;
 const TAG_LOGIN: isize = 5;
 const TAG_QUIT: isize = 9;
+const TAG_AUDIO_OUT: isize = 10;
+const TAG_AUDIO_MIC: isize = 11;
 const TAG_HOTKEY0: isize = 100;
 
 pub fn accessibility_ok(prompt: bool) -> bool {
@@ -54,17 +65,30 @@ pub fn refresh_title() {
             return;
         }
         let st = agent::get().status.lock().unwrap().clone();
-        let t = if !st.connected {
-            "KVM ○"
+        // "KVM" + a status dot: grey = not connected, green = connected,
+        // green ring = this Mac has the keyboard and mouse.
+        let (dot, green) = if !st.connected {
+            ("○", false)
         } else if st.control_here {
-            "KVM ●"
+            ("◉", true)
         } else {
-            "KVM ◐"
+            ("●", true)
         };
         let button = msg!(Id; item, "button");
         if !button.is_null() {
-            msg!((); button, "setTitle:", nsstring(t) => Id);
+            let text = format!("KVM {dot}");
+            let a = msg!(Id; msg!(Id; class("NSMutableAttributedString"), "alloc"), "initWithString:", nsstring(&text) => Id);
+            let color = if green {
+                msg!(Id; class("NSColor"), "systemGreenColor")
+            } else {
+                msg!(Id; class("NSColor"), "secondaryLabelColor")
+            };
+            let range = NSRange { location: 4, length: dot.encode_utf16().count() };
+            msg!((); a, "addAttribute:value:range:", nsstring("NSColor") => Id, color => Id, range => NSRange);
+            msg!((); button, "setAttributedTitle:", a => Id);
+            msg!((); a, "release");
         }
+        crate::panel::render();
     }));
 }
 
@@ -87,40 +111,47 @@ unsafe fn add_sep(menu: Id) {
     msg!((); menu, "addItem:", s => Id);
 }
 
+/// Native menu language: panel setting, else the first preferred macOS language.
+pub fn turkish() -> bool {
+    let sys = unsafe {
+        let langs = msg!(Id; class("NSLocale"), "preferredLanguages");
+        let first = if langs.is_null() { std::ptr::null_mut() } else { msg!(Id; langs, "firstObject") };
+        from_nsstring(first).map(|l| l.to_ascii_lowercase().starts_with("tr")).unwrap_or(false)
+    };
+    monkvm_core::prefs::turkish(&agent::get().dir, sys)
+}
+
 unsafe extern "C" fn menu_needs_update(_this: Id, _cmd: Sel, menu: Id) {
     msg!((); menu, "removeAllItems");
     let a = agent::get();
     let st = a.status.lock().unwrap().clone();
+    let tr = turkish();
     let conn = if st.connected {
-        format!("Windows'a bağlı ({})", a.cfg.network.host)
+        format!("{} ({})", pick(tr, "Connected to Windows", "Windows'a bağlı"), a.cfg.network.host)
     } else {
-        format!("Bağlı değil ({})", a.cfg.network.host)
+        format!("{} ({})", pick(tr, "Not connected", "Bağlı değil"), a.cfg.network.host)
     };
     add_item(menu, &conn, 0, false, false);
-    add_item(menu, if st.control_here { "Klavye/fare: Mac" } else { "Klavye/fare: Windows" }, 0, false, false);
+    add_item(menu, if st.control_here { pick(tr, "Keyboard/mouse: Mac", "Klavye/fare: Mac") } else { pick(tr, "Keyboard/mouse: Windows", "Klavye/fare: Windows") }, 0, false, false);
     if let Some(e) = &st.error {
         add_item(menu, e, 0, false, false);
     }
     if !accessibility_ok(false) {
-        add_item(menu, "⚠ Erişilebilirlik izni gerekli", TAG_PERMS, true, false);
+        add_item(menu, pick(tr, "⚠ Accessibility permission needed", "⚠ Erişilebilirlik izni gerekli"), TAG_PERMS, true, false);
     }
+    // Everything else lives in the panel (left click).
     add_sep(menu);
-    for (i, (label, _, _)) in st.hotkeys.iter().enumerate() {
-        add_item(menu, label, TAG_HOTKEY0 + i as isize, st.connected, false);
-    }
+    add_item(menu, pick(tr, "Start at login", "Oturum açılışında başlat"), TAG_LOGIN, true, crate::login_item_enabled());
     add_sep(menu);
-    add_item(menu, "Ayar dosyasını aç", TAG_CONFIG, true, false);
-    add_item(menu, "Kayıtları aç", TAG_LOGS, true, false);
-    add_item(menu, "İzinleri kontrol et", TAG_PERMS, true, false);
-    add_item(menu, "Oturum açılışında başlat", TAG_LOGIN, true, crate::login_item_enabled());
-    add_sep(menu);
-    add_item(menu, "Çıkış", TAG_QUIT, true, false);
+    add_item(menu, pick(tr, "Quit", "Çıkış"), TAG_QUIT, true, false);
 }
 
 unsafe extern "C" fn item_clicked(_this: Id, _cmd: Sel, item: Id) {
     let tag = msg!(isize; item, "tag");
     let a = agent::get();
     match tag {
+        TAG_AUDIO_OUT => agent::send(AgentMsg::AudioToggle { output: true }),
+        TAG_AUDIO_MIC => agent::send(AgentMsg::AudioToggle { output: false }),
         TAG_CONFIG => open(&a.cfg_path.to_string_lossy()),
         TAG_LOGS => open(&a.dir.join("log.txt").to_string_lossy()),
         TAG_PERMS => {
@@ -134,18 +165,43 @@ unsafe extern "C" fn item_clicked(_this: Id, _cmd: Sel, item: Id) {
                 warn!("login item: {e}");
             }
         }
-        TAG_QUIT => {
-            a.quitting.store(true, Ordering::Relaxed);
-            a.inj.lock().unwrap().release_all();
-            let app = msg!(Id; class("NSApplication"), "sharedApplication");
-            msg!((); app, "terminate:", null_mut::<c_void>() => Id);
-        }
+        TAG_QUIT => quit(),
         t if t >= TAG_HOTKEY0 => agent::send(AgentMsg::Hotkey { index: (t - TAG_HOTKEY0) as u32 }),
         _ => {}
     }
 }
 
-fn open(target: &str) {
+pub fn quit() {
+    let a = agent::get();
+    a.quitting.store(true, Ordering::Relaxed);
+    crate::reverse::stop();
+    a.inj.lock().unwrap().release_all();
+    crate::audio::stop();
+    unsafe {
+        let app = msg!(Id; class("NSApplication"), "sharedApplication");
+        msg!((); app, "terminate:", null_mut::<c_void>() => Id);
+    }
+}
+
+/// Left click: panel.  Right click or Ctrl+click: the classic menu.
+extern "C" fn status_clicked(_this: Id, _cmd: Sel, _sender: Id) {
+    unsafe {
+        let item = STATUS_ITEM.load(Ordering::Acquire);
+        let app = msg!(Id; class("NSApplication"), "sharedApplication");
+        let ev = msg!(Id; app, "currentEvent");
+        let right = !ev.is_null()
+            && (msg!(usize; ev, "type") == 4 || (msg!(usize; ev, "modifierFlags") & (1 << 18)) != 0);
+        if right {
+            crate::panel::hide();
+            let menu = MENU.load(Ordering::Acquire);
+            msg!((); item, "popUpStatusItemMenu:", menu => Id);
+        } else {
+            crate::panel::toggle(item);
+        }
+    }
+}
+
+pub fn open(target: &str) {
     let _ = std::process::Command::new("open").arg(target).spawn();
 }
 
@@ -230,8 +286,31 @@ unsafe extern "C" fn tap_cb(_p: *mut c_void, ty: u32, e: CGEventRef, _user: *mut
         CGEventTapEnable(TAP.load(Ordering::Acquire), true);
         return e;
     }
+    let ours = CGEventGetIntegerValueField(e, kCGEventSourceUserData) == crate::reverse::MAGIC;
+    if !ours && (ty == 5 || ty == 6) && crate::inject::parked_a_while() {
+        // The Mac's own mouse moved while Windows has control: show it,
+        // and leave it where the person put it.
+        crate::inject::PARKED.store(false, std::sync::atomic::Ordering::Relaxed);
+        crate::inject::show_cursor();
+    }
     let p = CGEventGetLocation(e);
+    if !ours {
+        // The Mac's own mouse pushing an outer edge (toward Windows)?
+        crate::reverse::check_edge(ty, e, p.x, p.y);
+    }
     let a = agent::get();
+    if !a.cfg.mac.confine_local_cursor {
+        return e;
+    }
+    // THE half cursor: monkvm parks the Mac cursor on a display that shows
+    // Windows (deliberately invisible there).  Move events we had posted
+    // just before still arrive here afterwards; seeing the cursor on a
+    // "hidden" display, this tap pulled it back to the nearest visible
+    // edge, where a sliver of it stayed.  Confine only the Mac's own mouse,
+    // and never while the cursor is parked.
+    if ours || crate::inject::PARKED.load(std::sync::atomic::Ordering::Relaxed) {
+        return e;
+    }
     let Ok(c) = a.confine.try_lock() else { return e };
     let (vis, hid) = &*c;
     if hid.iter().any(|r| r.contains(p.x, p.y)) && !vis.iter().any(|r| r.contains(p.x, p.y)) {
@@ -244,6 +323,10 @@ unsafe extern "C" fn tap_cb(_p: *mut c_void, ty: u32, e: CGEventRef, _user: *mut
             .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
         if let Some((_, x, y)) = best {
             CGWarpMouseCursorPosition(CGPoint { x, y });
+            if !ours {
+                // It went onto a display that shows Windows: cross there.
+                crate::reverse::hidden_push(p.x, p.y, x, y);
+            }
         }
     }
     e
@@ -266,6 +349,7 @@ pub fn run_app() {
         let cls = objc_allocateClassPair(class("NSObject"), c"MonkvmDelegate".as_ptr(), 0);
         class_addMethod(cls, sel("menuNeedsUpdate:"), menu_needs_update as *const c_void, c"v@:@".as_ptr());
         class_addMethod(cls, sel("itemClicked:"), item_clicked as *const c_void, c"v@:@".as_ptr());
+        class_addMethod(cls, sel("statusClicked:"), status_clicked as *const c_void, c"v@:@".as_ptr());
         objc_registerClassPair(cls);
         let del = msg!(Id; msg!(Id; cls, "alloc"), "init");
         DELEGATE.store(del, Ordering::Release);
@@ -276,7 +360,11 @@ pub fn run_app() {
         let menu = msg!(Id; msg!(Id; class("NSMenu"), "alloc"), "init");
         msg!((); menu, "setAutoenablesItems:", false => bool);
         msg!((); menu, "setDelegate:", del => Id);
-        msg!((); item, "setMenu:", menu => Id);
+        MENU.store(menu, Ordering::Release);
+        let button = msg!(Id; item, "button");
+        msg!((); button, "setTarget:", del => Id);
+        msg!((); button, "setAction:", sel("statusClicked:") => Sel);
+        msg!(isize; button, "sendActionOn:", 20usize => usize); // left/right mouse up
         STATUS_ITEM.store(item, Ordering::Release);
         refresh_title();
 
@@ -285,7 +373,9 @@ pub fn run_app() {
 
         CGDisplayRegisterReconfigurationCallback(display_cb, null_mut());
 
-        if agent::get().cfg.mac.confine_local_cursor {
+        // Listen-only (cannot delay events): keeps the Mac's own cursor off
+        // displays that show Windows and notices it pushing toward Windows.
+        if agent::get().cfg.mac.confine_local_cursor || crate::reverse::available() {
             let mask: u64 = (1 << 5) | (1 << 6) | (1 << 7) | (1 << 27);
             let tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask, tap_cb, null_mut());
             if tap.is_null() {

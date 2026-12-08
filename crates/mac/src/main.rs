@@ -8,6 +8,8 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod agent;
 #[cfg(target_os = "macos")]
+mod audio;
+#[cfg(target_os = "macos")]
 mod clipboard;
 #[cfg(target_os = "macos")]
 mod displays;
@@ -17,7 +19,21 @@ mod ffi;
 #[cfg(target_os = "macos")]
 mod inject;
 #[cfg(target_os = "macos")]
+mod micbridge;
+#[cfg(target_os = "macos")]
+mod pairing;
+#[cfg(target_os = "macos")]
+mod panel;
+#[cfg(target_os = "macos")]
+mod power;
+#[cfg(target_os = "macos")]
+mod reverse;
+#[cfg(target_os = "macos")]
 mod ui;
+#[cfg(target_os = "macos")]
+mod update;
+#[cfg(target_os = "macos")]
+mod winmove;
 
 #[cfg(target_os = "macos")]
 fn plist_path() -> std::path::PathBuf {
@@ -64,6 +80,30 @@ pub fn diag() -> String {
     let _ = writeln!(s, "post-event access: {}", unsafe { ffi::CGPreflightPostEventAccess() });
     for d in displays::enumerate() {
         let _ = writeln!(s, "display {} id {} {:?} scale {} builtin {}", d.os.key, d.id, d.os.rect, d.os.scale, d.os.builtin);
+    }
+    unsafe {
+        let e = ffi::CGEventCreate(std::ptr::null_mut());
+        let p = ffi::CGEventGetLocation(e);
+        ffi::CFRelease(e as _);
+        let _ = writeln!(s, "cursor at ({:.1},{:.1}) visible(CGCursorIsVisible) {}", p.x, p.y, ffi::CGCursorIsVisible());
+    }
+    let _ = writeln!(s, "{}", inject::diag_state());
+    let _ = writeln!(s, "mic driver: {} installed, {}", audio::mic_driver_state(), micbridge::state_json());
+    let _ = writeln!(s, "mic name: {:?}  windows mic level now: {:?}", micbridge::name(), audio::mic_level());
+    let _ = writeln!(s, "default input: {}", audio::default_input_name());
+    let _ = writeln!(s, "{}", audio::probe_our_mic(2000));
+    if let Some(a) = agent::try_get() {
+        if let Ok(inj) = a.inj.try_lock() {
+            let _ = writeln!(s, "injector: active {} visible {:?} park {:?}", inj.active, inj.visible, inj.park);
+        }
+        let log = a.dir.join("log.txt");
+        if let Ok(t) = std::fs::read_to_string(&log) {
+            let lines: Vec<&str> = t.lines().collect();
+            let _ = writeln!(s, "--- last log lines ---");
+            for l in &lines[lines.len().saturating_sub(80)..] {
+                let _ = writeln!(s, "{l}");
+            }
+        }
     }
     s
 }
@@ -119,5 +159,7 @@ fn main() {
     }
     agent::init(cfg, cfg_path, dir);
     std::thread::Builder::new().name("net".into()).spawn(agent::run).unwrap();
+    reverse::init();
+    std::thread::Builder::new().name("update".into()).spawn(update::run).unwrap();
     ui::run_app();
 }

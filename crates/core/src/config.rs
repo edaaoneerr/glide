@@ -25,6 +25,85 @@ pub struct Config {
     pub hotkeys: Vec<HotkeyCfg>,
     pub detect: Detect,
     pub layout_editor: Editor,
+    pub audio: AudioCfg,
+    pub windows: WindowsOpts,
+    pub power: PowerCfg,
+}
+
+/// Turning the monitors off together.  A monitor connected to both
+/// computers only sleeps when neither sends a picture, so when one computer
+/// turns its displays off the other one is told to do the same.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PowerCfg {
+    /// "off" (each computer on its own), "windows" (follow the display
+    /// timeout set in Windows) or "custom" (`minutes` without input on
+    /// either computer).
+    pub mode: String,
+    pub minutes: u32,
+}
+
+impl Default for PowerCfg {
+    fn default() -> Self {
+        PowerCfg { mode: "off".into(), minutes: 5 }
+    }
+}
+
+/// Windows desktop behaviour when a monitor shows the Mac.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowsOpts {
+    /// The main display follows the monitors Windows can see: the configured
+    /// primary (`mac.primary` ids) when visible, otherwise the remaining one.
+    pub primary_follows: bool,
+    /// Move windows off monitors that show the Mac, and back when they return.
+    pub move_windows: bool,
+}
+
+impl Default for WindowsOpts {
+    fn default() -> Self {
+        WindowsOpts { primary_follows: true, move_windows: true }
+    }
+}
+
+/// Headset sharing.  The headset is attached to Windows; Mac sound can be
+/// played in it and its microphone can feed a virtual microphone on the Mac.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioCfg {
+    /// What the headset plays: "win" (only Windows), "mac" (Windows + Mac,
+    /// the default) or "maconly" (only Mac: Windows app sounds are muted).
+    pub output: String,
+    /// Where the headset microphone goes: "win" or "mac".
+    pub mic: String,
+    /// Windows playback/capture device (name substring); empty = default device.
+    pub win_output_device: String,
+    pub win_input_device: String,
+    /// Mac virtual microphone device (name substring), e.g. "BlackHole".
+    pub mac_mic_device: String,
+    /// Jitter buffer target (ms).  Lower = less delay, more risk of crackles.
+    pub buffer_ms: u32,
+    pub port: u16,
+}
+
+impl Default for AudioCfg {
+    fn default() -> Self {
+        AudioCfg {
+            output: "mac".into(),
+            mic: "win".into(),
+            win_output_device: String::new(),
+            win_input_device: String::new(),
+            mac_mic_device: "BlackHole".into(),
+            buffer_ms: 30,
+            port: crate::audio::DEFAULT_PORT,
+        }
+    }
+}
+
+impl AudioCfg {
+    pub fn routes(&self) -> crate::audio::Routes {
+        crate::audio::Routes { out_to_mac: self.output == "mac" || self.output == "maconly", mic_to_mac: self.mic == "mac" }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -58,6 +137,12 @@ pub struct Input {
     /// Max rate of mouse-move packets to the Mac (Hz).  Deltas in between are
     /// summed, nothing is lost.
     pub max_move_rate_hz: u32,
+    /// The Mac's own mouse/trackpad and keyboard may cross to Windows at a
+    /// screen edge (they then drive Windows until a Windows device is used
+    /// or the cursor goes back).
+    pub mac_input_to_windows: bool,
+    /// Mac points -> Windows pixels for that direction.
+    pub mac_input_speed: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -76,6 +161,11 @@ pub struct MacOpts {
     /// display when a monitor disappears during an input switch and does not
     /// move it back.  Empty = leave macOS alone.
     pub primary: String,
+    /// When only some monitors show the Mac, make one of them the main
+    /// display (the configured primary if it is among them).
+    pub primary_follows: bool,
+    /// Move windows off displays that show Windows, and back later.
+    pub move_windows: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -164,6 +254,12 @@ pub struct HotkeyCfg {
     /// "win" | "mac" | "dynamic" | "keep"
     #[serde(default = "default_control")]
     pub control: String,
+    /// Headset output: "win" | "mac" | "toggle" (empty = unchanged).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub audio_output: String,
+    /// Headset microphone: "win" | "mac" | "toggle" (empty = unchanged).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub audio_mic: String,
 }
 
 fn default_control() -> String {
@@ -174,7 +270,8 @@ impl Default for Network {
     fn default() -> Self {
         Network {
             listen: format!("0.0.0.0:{}", crate::DEFAULT_PORT),
-            host: format!("192.168.1.12:{}", crate::DEFAULT_PORT),
+            // Found on the network by pairing (or set in the panel / --set-host).
+            host: String::new(),
             key: String::new(),
             heartbeat_ms: 500,
         }
@@ -190,13 +287,17 @@ impl Default for Input {
             edge_threshold: 0,
             block_edge_when_fullscreen: false,
             max_move_rate_hz: 1000,
+            mac_input_to_windows: true,
+            mac_input_speed: 1.0,
         }
     }
 }
 
 impl Default for MacOpts {
     fn default() -> Self {
-        MacOpts { swap_iso_keys: false, keyboard_type: 41, remap: BTreeMap::new(), confine_local_cursor: true, primary: "GSM5CEC|GSM5CEB".into() }
+        // `primary` empty: learned once from the display that is main while
+        // every monitor is visible (see `learn_primary`).
+        MacOpts { swap_iso_keys: false, keyboard_type: 41, remap: BTreeMap::new(), confine_local_cursor: true, primary: String::new(), primary_follows: true, move_windows: true }
     }
 }
 
@@ -216,73 +317,362 @@ fn sw(to: &str, method: &str, vcp: u8, value: u16, src: u8, command: &str) -> Sw
     SwitchCfg { to: to.into(), method: method.into(), vcp, value, source_addr: src, command: command.into() }
 }
 
-fn hk(keys: &str, lg: &str, asus: &str, control: &str) -> HotkeyCfg {
+fn hk2(keys: &str, a: (&str, &str), b: (&str, &str), control: &str) -> HotkeyCfg {
     let mut sources = BTreeMap::new();
-    if lg != "keep" {
-        sources.insert("LG".into(), lg.into());
+    for (name, op) in [a, b] {
+        if !name.is_empty() && op != "keep" {
+            sources.insert(name.to_string(), op.to_string());
+        }
     }
-    if asus != "keep" {
-        sources.insert("ASUS".into(), asus.into());
+    HotkeyCfg { keys: keys.into(), sources, control: control.into(), audio_output: String::new(), audio_mic: String::new() }
+}
+
+/// Default hotkeys for a list of monitor names, ordered left to right.
+///
+/// * Ctrl+Alt+F1 / F2: every monitor (and keyboard/mouse) to Windows / Mac.
+/// * Two monitors: F3 = right on Mac, left on Windows; F4 = the opposite;
+///   F5 / F6 toggle the right / left monitor; F7 toggles both.
+/// * Other counts: F5, F6, ... toggle each monitor (left to right).
+/// * Ctrl+Alt+F11 / F12: only keyboard/mouse to Windows / Mac.
+pub fn default_hotkeys(names: &[String]) -> Vec<HotkeyCfg> {
+    let all = |op: &str| {
+        let mut m = BTreeMap::new();
+        for n in names {
+            m.insert(n.clone(), op.to_string());
+        }
+        m
+    };
+    let mk = |keys: &str, sources: BTreeMap<String, String>, control: &str| HotkeyCfg {
+        keys: keys.into(),
+        sources,
+        control: control.into(),
+        audio_output: String::new(),
+        audio_mic: String::new(),
+    };
+    let mut v = Vec::new();
+    if !names.is_empty() {
+        v.push(mk("Ctrl+Alt+F1", all("win"), "win"));
+        v.push(mk("Ctrl+Alt+F2", all("mac"), "mac"));
     }
-    HotkeyCfg { keys: keys.into(), sources, control: control.into() }
+    if names.len() == 2 {
+        let (l, r) = (names[0].as_str(), names[1].as_str());
+        v.push(hk2("Ctrl+Alt+F3", (r, "mac"), (l, "win"), "dynamic"));
+        v.push(hk2("Ctrl+Alt+F4", (r, "win"), (l, "mac"), "dynamic"));
+        v.push(hk2("Ctrl+Alt+F5", (r, "toggle"), ("", "keep"), "dynamic"));
+        v.push(hk2("Ctrl+Alt+F6", (l, "toggle"), ("", "keep"), "dynamic"));
+        v.push(hk2("Ctrl+Alt+F7", (r, "toggle"), (l, "toggle"), "dynamic"));
+    } else {
+        for (i, n) in names.iter().take(6).enumerate() {
+            v.push(hk2(&format!("Ctrl+Alt+F{}", 5 + i), (n, "toggle"), ("", "keep"), "dynamic"));
+        }
+    }
+    v.push(mk("Ctrl+Alt+F11", BTreeMap::new(), "win"));
+    v.push(mk("Ctrl+Alt+F12", BTreeMap::new(), "mac"));
+    v
 }
 
 impl Default for Config {
-    /// Defaults = the user's verified hardware setup.
+    /// A blank configuration.  The Windows host replaces it on first start
+    /// with one built from the monitors it detects (`Config::from_detected`).
     fn default() -> Self {
-        let winddc = r"C:\ControlMyMonitor\winddc.exe";
         Config {
             network: Network::default(),
             input: Input::default(),
             mac: MacOpts::default(),
             detect: Detect::default(),
             layout_editor: Editor::default(),
-            monitors: vec![
-                MonitorCfg {
-                    name: "ASUS".into(),
-                    id: "AUS2723|AUS2722".into(),
-                    x: 0.0,
-                    y: 0.0,
-                    w: 2560.0,
-                    h: 1440.0,
-                    fixed: None,
-                    switches: vec![
-                        sw("win", "ddc", 0x60, 18, 0x51, ""),
-                        sw("win", "command", 0, 0, 0x51, &format!("{winddc} --display {{winddc_index}} set input 18")),
-                        sw("mac", "ddc", 0x60, 15, 0x51, ""),
-                        sw("mac", "command", 0, 0, 0x51, &format!("{winddc} --display {{winddc_index}} set input 15")),
-                    ],
-                    read: Some(ReadCfg { method: "ddc".into(), vcp: 0x60, source_addr: 0x51, win: vec![18], mac: vec![15] }),
-                },
-                MonitorCfg {
-                    name: "LG".into(),
-                    id: "GSM5CEC|GSM5CEB".into(),
-                    x: 2560.0,
-                    y: 0.0,
-                    w: 2560.0,
-                    h: 1440.0,
-                    fixed: None,
-                    switches: vec![
-                        sw("win", "nvapi", 0xF4, 208, 0x50, ""),
-                        sw("win", "command", 0, 0, 0x50, &format!("{winddc} --display {{winddc_index}} set input-alt 208")),
-                        sw("mac", "nvapi", 0xF4, 144, 0x50, ""),
-                        sw("mac", "command", 0, 0, 0x50, &format!("{winddc} --display {{winddc_index}} set input-alt 144")),
-                    ],
-                    read: None,
-                },
-            ],
-            hotkeys: vec![
-                hk("Ctrl+Alt+F1", "win", "win", "win"),
-                hk("Ctrl+Alt+F2", "mac", "mac", "mac"),
-                hk("Ctrl+Alt+F3", "mac", "win", "dynamic"),
-                hk("Ctrl+Alt+F4", "win", "mac", "dynamic"),
-                hk("Ctrl+Alt+F5", "toggle", "keep", "dynamic"),
-                hk("Ctrl+Alt+F6", "keep", "toggle", "dynamic"),
-                hk("Ctrl+Alt+F7", "toggle", "toggle", "dynamic"),
-                hk("Ctrl+Alt+F11", "keep", "keep", "win"),
-                hk("Ctrl+Alt+F12", "keep", "keep", "mac"),
-            ],
+            audio: AudioCfg::default(),
+            windows: WindowsOpts::default(),
+            power: PowerCfg::default(),
+            monitors: Vec::new(),
+            hotkeys: default_hotkeys(&[]),
         }
+    }
+}
+
+/// A monitor as Windows sees it on first start.
+#[derive(Clone, Debug, Default)]
+pub struct DetectedMonitor {
+    /// EDID key, e.g. "GSM5CEC" (or "BUILTIN" for a laptop panel).
+    pub key: String,
+    /// Friendly name from the OS (may be empty).
+    pub friendly: String,
+    /// Desktop rectangle in physical pixels.
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub builtin: bool,
+    /// Windows' main display.
+    pub primary: bool,
+    /// Current value of VCP 0x60 (input source) read over DDC/CI.
+    pub input: Option<u16>,
+    /// Input values the monitor lists in its DDC/CI capabilities string.
+    pub inputs: Vec<u16>,
+}
+
+/// Short brand name for an EDID manufacturer (PNP) id.
+pub fn vendor_name(pnp: &str) -> Option<&'static str> {
+    Some(match pnp {
+        "GSM" | "LGD" => "LG",
+        "AUS" | "ACI" => "ASUS",
+        "DEL" | "DELL" => "Dell",
+        "SAM" | "SEC" => "Samsung",
+        "BNQ" => "BenQ",
+        "HWP" | "HPN" => "HP",
+        "LEN" => "Lenovo",
+        "AOC" => "AOC",
+        "MSI" | "MEI" => "MSI",
+        "GBT" => "Gigabyte",
+        "ACR" => "Acer",
+        "PHL" => "Philips",
+        "VSC" => "ViewSonic",
+        "APP" => "Apple",
+        "SNY" => "Sony",
+        "AOU" => "AOC",
+        "IVM" => "iiyama",
+        "EIZ" | "ENC" => "EIZO",
+        "HKC" => "HKC",
+        "XMI" => "Xiaomi",
+        "HUW" => "Huawei",
+        "MSF" => "Microsoft",
+        "NEC" => "NEC",
+        "PNR" => "Pioneer",
+        "KOA" => "KOORUI",
+        "ITE" => "Innocn",
+        _ => return None,
+    })
+}
+
+/// Human name of a standard MCCS input value (VCP 0x60).
+pub fn input_name(v: u16) -> String {
+    match v & 0xFF {
+        0x01 => "VGA 1".into(),
+        0x02 => "VGA 2".into(),
+        0x03 => "DVI 1".into(),
+        0x04 => "DVI 2".into(),
+        0x0F => "DisplayPort 1".into(),
+        0x10 => "DisplayPort 2".into(),
+        0x11 => "HDMI 1".into(),
+        0x12 => "HDMI 2".into(),
+        0x13 => "HDMI 3".into(),
+        0x1B => "USB-C".into(),
+        _ => format!("0x{v:02X}"),
+    }
+}
+
+/// LG monitors switch reliably only through LG's alternate DDC protocol
+/// (VCP 0xF4 from source address 0x50, written over the NVIDIA I2C bus).
+/// Map a standard input value to LG's code, where known.
+pub fn lg_alt_input(std_value: u16) -> Option<u16> {
+    match std_value & 0xFF {
+        0x0F => Some(0xD0), // DisplayPort
+        0x10 => Some(0xD1), // DisplayPort 2 / USB-C
+        0x11 => Some(0x90), // HDMI 1
+        0x12 => Some(0x91), // HDMI 2
+        _ => None,
+    }
+}
+
+/// Input values listed for VCP 0x60 in a DDC/CI capabilities string, e.g.
+/// `(prot(monitor)vcp(02 10 60(0F 11 12) 62)mccs_ver(2.2))` -> [0x0F, 0x11, 0x12].
+pub fn parse_input_caps(caps: &str) -> Vec<u16> {
+    let up = caps.to_ascii_uppercase();
+    let Some(start) = up.find("VCP(") else { return Vec::new() };
+    let b = up.as_bytes();
+    let mut i = start + 4;
+    let mut depth = 1;
+    let mut token = String::new();
+    while i < b.len() && depth > 0 {
+        let c = b[i] as char;
+        match c {
+            '(' => {
+                if depth == 1 && token == "60" {
+                    let end = up[i + 1..].find(')').map(|e| i + 1 + e).unwrap_or(up.len());
+                    return up[i + 1..end].split_whitespace().filter_map(|t| u16::from_str_radix(t, 16).ok()).collect();
+                }
+                depth += 1;
+                token.clear();
+            }
+            ')' => {
+                depth -= 1;
+                token.clear();
+            }
+            c if c.is_ascii_whitespace() => token.clear(),
+            c => token.push(c),
+        }
+        i += 1;
+    }
+    Vec::new()
+}
+
+/// Switch methods for showing `to` on a monitor through input `value`.
+pub fn input_switches(id: &str, to: &str, value: u16) -> Vec<SwitchCfg> {
+    let mut v = Vec::new();
+    let lg = id.split('|').any(|k| k.trim().to_ascii_uppercase().starts_with("GSM"));
+    if lg {
+        if let Some(alt) = lg_alt_input(value) {
+            v.push(sw(to, "nvapi", 0xF4, alt, 0x50, ""));
+        }
+    }
+    v.push(sw(to, "ddc", 0x60, value, 0x51, ""));
+    v
+}
+
+impl Config {
+    /// First-start configuration from the monitors Windows detects.
+    pub fn from_detected(found: &[DetectedMonitor]) -> Config {
+        let mut c = Config::default();
+        let mut ds: Vec<&DetectedMonitor> = found.iter().collect();
+        ds.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
+        let minx = ds.iter().map(|d| d.x).fold(f64::INFINITY, f64::min);
+        let miny = ds.iter().map(|d| d.y).fold(f64::INFINITY, f64::min);
+        // names: brand, numbered when two share one
+        let base: Vec<String> = ds
+            .iter()
+            .map(|d| {
+                if d.builtin {
+                    return "Laptop".to_string();
+                }
+                let pnp = crate::edid::parse_key(&d.key).map(|(v, _)| v).unwrap_or_default();
+                vendor_name(&pnp).map(str::to_string).or_else(|| (!d.friendly.trim().is_empty()).then(|| d.friendly.trim().to_string())).unwrap_or_else(|| "Monitor".into())
+            })
+            .collect();
+        let names: Vec<String> = base
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                if base.iter().filter(|m| *m == n).count() > 1 {
+                    format!("{n} {}", base[..=i].iter().filter(|m| *m == n).count())
+                } else {
+                    n.clone()
+                }
+            })
+            .collect();
+        for (d, name) in ds.iter().zip(&names) {
+            let mut m = MonitorCfg {
+                name: name.clone(),
+                id: d.key.split('#').next().unwrap_or(&d.key).to_string(),
+                x: d.x - minx,
+                y: d.y - miny,
+                w: d.w,
+                h: d.h,
+                fixed: None,
+                switches: Vec::new(),
+                read: None,
+            };
+            if d.builtin {
+                m.id = "BUILTIN".into();
+                m.fixed = Some("win".into());
+            } else if let Some(cur) = d.input {
+                // Windows is showing right now, so the current input is Windows'.
+                m.switches.extend(input_switches(&m.id, "win", cur));
+                let mut read = ReadCfg { method: "ddc".into(), vcp: 0x60, source_addr: 0x51, win: vec![cur], mac: vec![] };
+                // Two inputs: the other one is very likely the Mac's.
+                let others: Vec<u16> = d.inputs.iter().copied().filter(|&v| (v & 0xFF) != (cur & 0xFF)).collect();
+                if d.inputs.len() == 2 && others.len() == 1 {
+                    m.switches.extend(input_switches(&m.id, "mac", others[0]));
+                    read.mac = vec![others[0]];
+                }
+                m.read = Some(read);
+            }
+            if d.primary && !d.builtin {
+                c.mac.primary = m.id.clone();
+            }
+            c.monitors.push(m);
+        }
+        let switchable: Vec<String> = c.monitors.iter().filter(|m| m.fixed.is_none()).map(|m| m.name.clone()).collect();
+        c.hotkeys = default_hotkeys(&switchable);
+        c
+    }
+
+    /// The author's verified two-monitor setup (ASUS VG27AQ left, LG
+    /// 27GX790B right; RTX 5080 PC + MacBook Pro).  Kept as a worked example
+    /// and as the fixture for the hotkey/routing tests.  Not used at runtime.
+    pub fn reference_setup() -> Config {
+        let winddc = r"C:\ControlMyMonitor\winddc.exe";
+        let mut c = Config::default();
+        c.mac.primary = "GSM5CEC|GSM5CEB".into();
+        c.monitors = vec![
+            MonitorCfg {
+                name: "ASUS".into(),
+                id: "AUS2723|AUS2722".into(),
+                x: 0.0,
+                y: 0.0,
+                w: 2560.0,
+                h: 1440.0,
+                fixed: None,
+                switches: vec![
+                    sw("win", "ddc", 0x60, 18, 0x51, ""),
+                    sw("win", "command", 0, 0, 0x51, &format!("{winddc} --display {{winddc_index}} set input 18")),
+                    sw("mac", "ddc", 0x60, 15, 0x51, ""),
+                    sw("mac", "command", 0, 0, 0x51, &format!("{winddc} --display {{winddc_index}} set input 15")),
+                ],
+                read: Some(ReadCfg { method: "ddc".into(), vcp: 0x60, source_addr: 0x51, win: vec![18], mac: vec![15] }),
+            },
+            MonitorCfg {
+                name: "LG".into(),
+                id: "GSM5CEC|GSM5CEB".into(),
+                x: 2560.0,
+                y: 0.0,
+                w: 2560.0,
+                h: 1440.0,
+                fixed: None,
+                switches: vec![
+                    sw("win", "nvapi", 0xF4, 208, 0x50, ""),
+                    sw("win", "command", 0, 0, 0x50, &format!("{winddc} --display {{winddc_index}} set input-alt 208")),
+                    sw("mac", "nvapi", 0xF4, 144, 0x50, ""),
+                    sw("mac", "command", 0, 0, 0x50, &format!("{winddc} --display {{winddc_index}} set input-alt 144")),
+                ],
+                read: None,
+            },
+        ];
+        c.hotkeys = default_hotkeys(&["ASUS".into(), "LG".into()]);
+        c
+    }
+
+    /// Set the switch for `to` on monitor `mi` to input `value` (from the
+    /// panel).  Replaces earlier ddc/nvapi/command entries for that computer.
+    pub fn set_monitor_input(&mut self, mi: usize, to: &str, value: u16) {
+        let Some(m) = self.monitors.get_mut(mi) else { return };
+        m.switches.retain(|s| s.to != to);
+        let new = input_switches(&m.id, to, value);
+        m.switches.extend(new);
+        m.switches.sort_by_key(|s| if s.to == "win" { 0 } else { 1 });
+        let r = m.read.get_or_insert(ReadCfg { method: "ddc".into(), vcp: 0x60, source_addr: 0x51, win: vec![], mac: vec![] });
+        if r.method == "ddc" && r.vcp == 0x60 {
+            if to == "win" {
+                r.win = vec![value];
+            } else {
+                r.mac = vec![value];
+            }
+        }
+    }
+
+    /// Current input value configured for `to` (standard VCP 0x60 if known).
+    pub fn monitor_input(&self, mi: usize, to: &str) -> Option<u16> {
+        let m = self.monitors.get(mi)?;
+        m.switches.iter().find(|s| s.to == to && s.method == "ddc" && s.vcp == 0x60).map(|s| s.value)
+    }
+
+    /// Rename a monitor and the hotkeys that refer to it.
+    pub fn rename_monitor(&mut self, mi: usize, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("empty name".into());
+        }
+        if self.monitors.iter().enumerate().any(|(i, m)| i != mi && m.name.eq_ignore_ascii_case(name)) {
+            return Err(format!("'{name}' is already used"));
+        }
+        let Some(m) = self.monitors.get_mut(mi) else { return Err("no such monitor".into()) };
+        let old = std::mem::replace(&mut m.name, name.to_string());
+        for h in &mut self.hotkeys {
+            if let Some(k) = h.sources.keys().find(|k| k.eq_ignore_ascii_case(&old)).cloned() {
+                let op = h.sources.remove(&k).unwrap();
+                h.sources.insert(name.to_string(), op);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -292,6 +682,16 @@ pub struct Action {
     pub label: String,
     pub sources: Vec<(usize, SourceOp)>,
     pub control: ControlSpec,
+    pub audio_output: SourceOp,
+    pub audio_mic: SourceOp,
+}
+
+fn audio_op(s: &str) -> Result<SourceOp, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "" | "keep" => Ok(SourceOp::Keep),
+        "toggle" | "swap" => Ok(SourceOp::Toggle),
+        o => Computer::parse(o).map(SourceOp::Set).ok_or_else(|| format!("bad audio route '{o}'")),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -391,10 +791,17 @@ impl Config {
                 };
                 sources.push((i, op));
             }
+            let (audio_output, audio_mic) = match (audio_op(&h.audio_output), audio_op(&h.audio_mic)) {
+                (Ok(a), Ok(b)) => (a, b),
+                (Err(e), _) | (_, Err(e)) => {
+                    errs.push(format!("hotkey '{}': {e}", h.keys));
+                    continue;
+                }
+            };
             if bad {
                 continue;
             }
-            out.push(Binding { hotkey, action: Action { label: h.keys.clone(), sources, control } });
+            out.push(Binding { hotkey, action: Action { label: h.keys.clone(), sources, control, audio_output, audio_mic } });
         }
         // duplicate detection
         for i in 0..out.len() {
@@ -432,7 +839,7 @@ mod tests {
 
     #[test]
     fn default_roundtrip_and_bindings() {
-        let c = Config::default();
+        let c = Config::reference_setup();
         let s = toml::to_string_pretty(&c).unwrap();
         let c2: Config = toml::from_str(&s).unwrap();
         assert_eq!(c2.monitors, c.monitors);
@@ -454,7 +861,7 @@ mod tests {
 
     #[test]
     fn verified_values_are_kept() {
-        let c = Config::default();
+        let c = Config::reference_setup();
         let lg = c.monitors.iter().find(|m| m.name == "LG").unwrap();
         let v: Vec<_> = lg.switches.iter().filter(|s| s.method == "nvapi").map(|s| (s.to.as_str(), s.vcp, s.value, s.source_addr)).collect();
         assert_eq!(v, vec![("win", 0xF4, 208, 0x50), ("mac", 0xF4, 144, 0x50)]);
@@ -465,12 +872,12 @@ mod tests {
 
     #[test]
     fn errors_reported() {
-        let mut c = Config::default();
-        c.hotkeys.push(HotkeyCfg { keys: "Ctrl+Alt+F1".into(), sources: BTreeMap::new(), control: "win".into() });
-        c.hotkeys.push(HotkeyCfg { keys: "Ctrl+Nope".into(), sources: BTreeMap::new(), control: "win".into() });
+        let mut c = Config::reference_setup();
+        c.hotkeys.push(HotkeyCfg { keys: "Ctrl+Alt+F1".into(), sources: BTreeMap::new(), control: "win".into(), audio_output: String::new(), audio_mic: String::new() });
+        c.hotkeys.push(HotkeyCfg { keys: "Ctrl+Nope".into(), sources: BTreeMap::new(), control: "win".into(), audio_output: String::new(), audio_mic: String::new() });
         let mut s = BTreeMap::new();
         s.insert("Dell".into(), "mac".into());
-        c.hotkeys.push(HotkeyCfg { keys: "F13".into(), sources: s, control: "win".into() });
+        c.hotkeys.push(HotkeyCfg { keys: "F13".into(), sources: s, control: "win".into(), audio_output: String::new(), audio_mic: String::new() });
         let (_, errs) = c.bindings();
         assert_eq!(errs.len(), 3, "{errs:?}");
     }
@@ -497,7 +904,7 @@ mod hotkey_table_tests {
     #[test]
     fn spec_table() {
         use Computer::{Mac as M, Win as W};
-        let c = Config::default();
+        let c = Config::reference_setup();
         let (b, _) = c.bindings();
         let lg = c.monitors.iter().position(|m| m.name == "LG").unwrap();
         let asus = c.monitors.iter().position(|m| m.name == "ASUS").unwrap();
@@ -547,5 +954,76 @@ mod hotkey_table_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod detect_tests {
+    use super::*;
+
+    fn det(key: &str, x: f64, input: Option<u16>, inputs: &[u16], primary: bool) -> DetectedMonitor {
+        DetectedMonitor { key: key.into(), friendly: String::new(), x, y: 0.0, w: 2560.0, h: 1440.0, builtin: false, primary, input, inputs: inputs.to_vec() }
+    }
+
+    #[test]
+    fn caps_parsing() {
+        let caps = "(prot(monitor)type(LCD)model(VG27AQ)cmds(01 02 03 07)vcp(02 04 05 08 10 12 14(05 08 0B) 16 18 1A 60(0F 11 12) 62 AC AE B6 C6 C8 D6(01 04 05) DF)mswhql(1)mccs_ver(2.2))";
+        assert_eq!(parse_input_caps(caps), vec![0x0F, 0x11, 0x12]);
+        assert_eq!(parse_input_caps("vcp(10 12 60( 1 3 f ) 62)"), vec![1, 3, 0xF]);
+        assert!(parse_input_caps("vcp(10 12 62)").is_empty());
+        assert!(parse_input_caps("garbage").is_empty());
+        // "160(" must not be read as "60("
+        assert!(parse_input_caps("vcp(160(01 02) 62)").is_empty());
+    }
+
+    #[test]
+    fn detected_two_monitors_match_reference_behaviour() {
+        // Windows layout of the reference setup: LG primary at 0,0; ASUS left of it.
+        let c = Config::from_detected(&[det("GSM5CEC", 0.0, Some(0x0F), &[0x0F, 0x11], true), det("AUS2723", -2560.0, Some(18), &[0x0F, 0x11, 0x12], false)]);
+        let names: Vec<_> = c.monitors.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, vec!["ASUS", "LG"]);
+        assert_eq!((c.monitors[0].x, c.monitors[1].x), (0.0, 2560.0));
+        assert_eq!(c.mac.primary, "GSM5CEC");
+        // LG: alt protocol first, standard DDC as fallback; Mac input guessed (two inputs)
+        let lg = &c.monitors[1];
+        assert_eq!(lg.switches.iter().filter(|s| s.to == "win").map(|s| (s.method.as_str(), s.value)).collect::<Vec<_>>(), vec![("nvapi", 0xD0), ("ddc", 0x0F)]);
+        assert_eq!(lg.switches.iter().filter(|s| s.to == "mac").map(|s| (s.method.as_str(), s.value)).collect::<Vec<_>>(), vec![("nvapi", 0x90), ("ddc", 0x11)]);
+        // ASUS: three inputs, the Mac's is unknown until chosen in the panel
+        let asus = &c.monitors[0];
+        assert!(asus.switches.iter().all(|s| s.to == "win" && s.method == "ddc" && s.value == 18));
+        // Same hotkeys as the reference setup
+        assert_eq!(c.hotkeys, Config::reference_setup().hotkeys);
+        let (_, errs) = c.bindings();
+        assert!(errs.is_empty(), "{errs:?}");
+    }
+
+    #[test]
+    fn duplicate_brands_and_choosing_inputs() {
+        let mut c = Config::from_detected(&[det("DEL4321", 0.0, Some(0x11), &[], true), det("DEL4321", 2560.0, None, &[], false), det("XYZ0001", 5120.0, None, &[], false)]);
+        let names: Vec<_> = c.monitors.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, vec!["Dell 1", "Dell 2", "Monitor"]);
+        assert_eq!(c.hotkeys.len(), 2 + 3 + 2);
+        c.set_monitor_input(1, "mac", 0x0F);
+        c.set_monitor_input(1, "win", 0x11);
+        assert_eq!(c.monitor_input(1, "mac"), Some(0x0F));
+        assert_eq!(c.monitor_input(1, "win"), Some(0x11));
+        assert_eq!(c.monitors[1].switches[0].to, "win");
+        assert_eq!(c.monitors[1].read.as_ref().unwrap().mac, vec![0x0F]);
+        c.rename_monitor(0, "Left").unwrap();
+        assert!(c.hotkeys[0].sources.contains_key("Left"));
+        assert!(c.rename_monitor(1, "left").is_err());
+        let (_, errs) = c.bindings();
+        assert!(errs.is_empty(), "{errs:?}");
+    }
+
+    #[test]
+    fn blank_default_has_no_hardware() {
+        let c = Config::default();
+        assert!(c.monitors.is_empty());
+        assert!(c.mac.primary.is_empty());
+        assert!(c.network.host.is_empty());
+        let (b, errs) = c.bindings();
+        assert!(errs.is_empty());
+        assert_eq!(b.len(), 2);
     }
 }

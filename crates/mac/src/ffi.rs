@@ -82,6 +82,9 @@ pub const kCGScrollEventUnitPixel: u32 = 0;
 pub const kCGScrollEventUnitLine: u32 = 1;
 pub const kCGHeadInsertEventTap: u32 = 0;
 pub const kCGEventTapOptionListenOnly: u32 = 1;
+pub const kCGEventTapOptionDefault: u32 = 0;
+/// CGEventField kCGEventSourceUserData: stamped on events we post.
+pub const kCGEventSourceUserData: u32 = 42;
 
 pub type CGEventTapCallBack = unsafe extern "C" fn(proxy: *mut c_void, ty: u32, event: CGEventRef, user: *mut c_void) -> CGEventRef;
 pub type CGDisplayReconfigurationCallBack = unsafe extern "C" fn(display: CGDirectDisplayID, flags: u32, user: *mut c_void);
@@ -98,6 +101,8 @@ extern "C" {
     pub fn CGDisplayPixelsWide(d: CGDirectDisplayID) -> usize;
     pub fn CGMainDisplayID() -> CGDirectDisplayID;
     pub fn CGDisplayShowCursor(d: CGDirectDisplayID) -> i32;
+    pub fn CGDisplayHideCursor(d: CGDirectDisplayID) -> i32;
+    pub fn CGCursorIsVisible() -> u32;
     pub fn CGDisplayRegisterReconfigurationCallback(cb: CGDisplayReconfigurationCallBack, user: *mut c_void) -> i32;
     pub fn CGWarpMouseCursorPosition(p: CGPoint) -> i32;
     pub fn CGBeginDisplayConfiguration(config: *mut *mut c_void) -> i32;
@@ -116,6 +121,9 @@ extern "C" {
     pub fn CGEventSetType(e: CGEventRef, ty: u32);
     pub fn CGEventSetFlags(e: CGEventRef, f: u64);
     pub fn CGEventSetIntegerValueField(e: CGEventRef, field: u32, v: i64);
+    pub fn CGEventGetIntegerValueField(e: CGEventRef, field: u32) -> i64;
+    pub fn CGEventGetDoubleValueField(e: CGEventRef, field: u32) -> f64;
+    pub fn CGEventGetFlags(e: CGEventRef) -> u64;
     pub fn CGEventPost(tap: u32, e: CGEventRef);
     pub fn CGEventTapCreate(tap: u32, place: u32, options: u32, mask: u64, cb: CGEventTapCallBack, user: *mut c_void) -> *mut c_void;
     pub fn CGEventTapEnable(tap: *mut c_void, enable: bool);
@@ -128,6 +136,8 @@ extern "C" {
     pub fn CFRelease(cf: CFTypeRef);
     pub fn CFMachPortCreateRunLoopSource(alloc: *const c_void, port: *mut c_void, order: isize) -> *mut c_void;
     pub fn CFRunLoopGetMain() -> *mut c_void;
+    pub fn CFRunLoopGetCurrent() -> *mut c_void;
+    pub fn CFRunLoopRun();
     pub fn CFRunLoopAddSource(rl: *mut c_void, src: *mut c_void, mode: *const c_void);
     pub fn CFRunLoopRemoveSource(rl: *mut c_void, src: *mut c_void, mode: *const c_void);
     pub static kCFRunLoopCommonModes: *const c_void;
@@ -244,6 +254,29 @@ macro_rules! msg {
             std::mem::transmute($crate::ffi::objc_msgSend as *const ());
         f($obj as $crate::ffi::Id, $crate::ffi::sel($sel) $(, $a)*)
     }};
+}
+
+#[cfg(target_arch = "x86_64")]
+#[link(name = "objc")]
+extern "C" {
+    fn objc_msgSend_stret();
+}
+
+/// Call a getter that returns an NSRect/CGRect (x86_64 needs the _stret
+/// variant for structs this large; arm64 does not).
+pub unsafe fn msg_rect(obj: Id, selector: &str) -> CGRect {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f: unsafe extern "C" fn(*mut CGRect, Id, Sel) = std::mem::transmute(objc_msgSend_stret as *const ());
+        let mut r = CGRect::default();
+        f(&mut r, obj, sel(selector));
+        r
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let f: unsafe extern "C" fn(Id, Sel) -> CGRect = std::mem::transmute(objc_msgSend as *const ());
+        f(obj, sel(selector))
+    }
 }
 
 pub unsafe fn nsstring(s: &str) -> Id {

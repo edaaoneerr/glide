@@ -1,0 +1,1249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>monkvm</title>
+<style>
+:root {
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Consolas, monospace;
+  --bg: rgba(246, 246, 250, 0.72);
+  --solid: #f4f4f7;
+  --card: rgba(255, 255, 255, 0.62);
+  --card-hi: rgba(255, 255, 255, 0.92);
+  --line: rgba(0, 0, 0, 0.08);
+  --text: #1c1c1f;
+  --sub: rgba(28, 28, 31, 0.58);
+  --faint: rgba(28, 28, 31, 0.32);
+  --accent: #0a84ff;
+  --win: #2f7bf6;
+  --mac: #8e8e98;
+  --green: #30d158;
+  --orange: #e08600;
+  --red: #ff453a;
+  --seg: rgba(118, 118, 128, 0.14);
+  --field: rgba(255, 255, 255, 0.95);
+  --shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 14px rgba(0,0,0,.06);
+  color-scheme: light;
+}
+html[data-theme="dark"] {
+  --bg: rgba(28, 28, 32, 0.66);
+  --solid: #202024;
+  --card: rgba(255, 255, 255, 0.07);
+  --card-hi: rgba(255, 255, 255, 0.16);
+  --line: rgba(255, 255, 255, 0.09);
+  --text: #f5f5f7;
+  --sub: rgba(245, 245, 247, 0.62);
+  --faint: rgba(245, 245, 247, 0.32);
+  --win: #4a90ff;
+  --mac: #b8b8c4;
+  --orange: #ff9f0a;
+  --seg: rgba(118, 118, 128, 0.26);
+  --field: rgba(0, 0, 0, 0.25);
+  --shadow: none;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; -webkit-user-select: none; user-select: none; }
+input { -webkit-user-select: text; user-select: text; }
+html, body { height: 100%; background: transparent; }
+body { font: 13px/1.35 var(--font); color: var(--text); -webkit-font-smoothing: antialiased; overflow: hidden; }
+.panel {
+  height: 100%; display: flex; flex-direction: column; position: relative;
+  background: var(--bg); border-radius: 14px; overflow: hidden; border: 0.5px solid var(--line);
+}
+html.embedded .panel { border-radius: 0; border: 0; }
+html.opaque .panel { background: var(--solid); }
+[hidden] { display: none !important; }
+
+/* header */
+.head { display: flex; align-items: center; gap: 11px; padding: 14px 16px 10px; }
+.logo {
+  width: 38px; height: 38px; border-radius: 10px; flex: none;
+  background: linear-gradient(145deg, #1d1d22, #3a3a44);
+  display: grid; place-items: center; box-shadow: 0 2px 6px rgba(0,0,0,.25);
+}
+.logo svg { width: 23px; height: 23px; }
+.title { flex: 1; min-width: 0; }
+.title b { font-size: 16px; font-weight: 650; letter-spacing: -.01em; display: block; }
+.title span { color: var(--sub); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.pill {
+  font-size: 10.5px; font-weight: 700; letter-spacing: .06em; padding: 4px 9px; border-radius: 999px;
+  color: var(--green); background: rgba(48, 209, 88, .14); display: flex; align-items: center; gap: 6px; white-space: nowrap;
+}
+.pill i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: glow 2.4s ease-out infinite; }
+.pill.off { color: var(--orange); background: rgba(255, 159, 10, .14); }
+.pill.off i { animation: none; }
+@keyframes glow { 0% { box-shadow: 0 0 0 0 rgba(48,209,88,.55); } 70% { box-shadow: 0 0 0 7px rgba(48,209,88,0); } 100% { box-shadow: 0 0 0 0 rgba(48,209,88,0); } }
+
+/* tabs */
+.tabs { display: flex; margin: 0 12px 2px; background: var(--seg); border-radius: 9px; padding: 2px; gap: 2px; }
+.tabs button {
+  flex: 1; font: 600 11.5px var(--font); color: var(--sub); background: none; border: 0; padding: 6px 2px;
+  border-radius: 7px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap;
+}
+.tabs button svg { width: 13px; height: 13px; flex: none; }
+.tabs button.on { background: var(--card-hi); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.14); }
+.scroll { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 0 12px 12px; }
+.kv .v { min-width: 0; overflow-wrap: anywhere; }
+.scroll::-webkit-scrollbar { width: 6px; }
+.scroll::-webkit-scrollbar-thumb { background: var(--faint); border-radius: 3px; }
+
+.card { background: var(--card); border-radius: 12px; padding: 12px; margin-top: 10px; box-shadow: var(--shadow); }
+.label { font-size: 11px; font-weight: 650; letter-spacing: .05em; color: var(--sub); text-transform: uppercase; margin: 16px 4px 0; }
+.hint { font-size: 11.5px; color: var(--sub); margin: 6px 4px 0; }
+.row { display: flex; align-items: center; gap: 10px; min-height: 30px; }
+.row + .row { border-top: 0.5px solid var(--line); padding-top: 9px; margin-top: 9px; }
+.row .grow { flex: 1; min-width: 0; }
+.row .grow small, .sub { display: block; color: var(--sub); font-size: 11.5px; }
+.ico { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; flex: none; color: #fff; }
+.ico svg { width: 15px; height: 15px; }
+.err { font-size: 11.5px; color: var(--orange); padding: 0 4px; margin-top: 8px; }
+.note { font-size: 11.5px; color: var(--orange); margin-top: 8px; }
+
+/* segmented control (no z-index: it must never paint over popups) */
+.seg { display: inline-flex; background: var(--seg); border-radius: 8px; padding: 2px; flex: none; }
+.seg button {
+  font: 600 12px var(--font); color: var(--text); background: none; border: 0; padding: 5px 11px;
+  border-radius: 6px; cursor: pointer; transition: color .2s; white-space: nowrap;
+}
+.seg button.on { background: var(--card-hi); box-shadow: 0 1px 3px rgba(0,0,0,.14); }
+.seg button:disabled { opacity: .4; cursor: default; }
+.row.stack { flex-wrap: wrap; }
+.row.stack .seg { display: flex; width: 100%; margin-top: 8px; }
+.row.stack .seg button { flex: 1; }
+
+/* buttons and fields */
+.btn { font: 600 12.5px var(--font); padding: 8px 12px; border-radius: 9px; border: 0; cursor: pointer; background: var(--seg); color: var(--text); }
+.btn.primary { background: var(--accent); color: #fff; }
+.btn.small { padding: 5px 11px; font-size: 12px; flex: none; }
+.btn.danger { color: var(--red); }
+.btn:disabled { opacity: .45; cursor: default; }
+.btns { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.btns .btn { flex: 1; }
+.linkbtn { background: none; border: 0; color: var(--accent); font: 600 12px var(--font); cursor: pointer; padding: 4px; }
+.linkbtn:disabled { color: var(--faint); cursor: default; }
+select, input[type=text] {
+  font: 500 12px var(--font); color: var(--text); background: var(--field); border: 0.5px solid var(--line);
+  border-radius: 7px; padding: 5px 8px; min-width: 0; outline: none;
+}
+select:focus, input[type=text]:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(10,132,255,.25); }
+select { cursor: pointer; max-width: 150px; }
+
+/* monitor layout */
+.layout { position: relative; height: 118px; margin: 4px 0 2px; }
+.mon {
+  position: absolute; border-radius: 7px; cursor: pointer; transition: transform .15s, background .25s;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  border: 1.5px solid transparent; color: #fff; text-align: center; overflow: hidden; padding: 2px;
+}
+.mon:hover { transform: translateY(-1px); }
+.mon:active { transform: scale(.98); }
+.mon.win { background: linear-gradient(160deg, #4b93ff, #1f5fd6); }
+.mon.mac { background: linear-gradient(160deg, #c9c9d2, #8a8a96); color: #18181b; }
+.mon.unknown { background: var(--seg); color: var(--sub); }
+.mon.cursor { border-color: var(--green); box-shadow: 0 0 0 3px rgba(48,209,88,.25); }
+.mon b { font-size: 12.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.mon small { font-size: 10.5px; opacity: .85; white-space: nowrap; }
+.mon .os { width: 16px; height: 16px; opacity: .95; flex: none; }
+.layout.home .mon::after { content: ""; position: absolute; bottom: 3px; width: 22%; height: 2px; border-radius: 2px; background: rgba(255,255,255,.35); }
+.layout.edit { background: repeating-linear-gradient(0deg, transparent 0 11px, var(--line) 11px 12px), repeating-linear-gradient(90deg, transparent 0 11px, var(--line) 11px 12px); border-radius: 8px; }
+.layout.edit .mon { cursor: grab; touch-action: none; }
+.layout.edit .mon:hover { transform: none; }
+.layout.edit .mon.drag { cursor: grabbing; opacity: .85; box-shadow: 0 6px 18px rgba(0,0,0,.3); z-index: 2; transition: none; }
+.legend { display: flex; gap: 12px; font-size: 11px; color: var(--sub); margin-top: 10px; flex-wrap: wrap; }
+.legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.legend .lw::before { background: var(--win); }
+.legend .lm::before { background: var(--mac); }
+.legend .lc::before { background: none; border: 1.5px solid var(--green); width: 6px; height: 6px; }
+
+/* monitor detail cards */
+.mhead { display: flex; align-items: center; gap: 8px; }
+.mhead b { font-size: 13.5px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge { font-size: 10.5px; font-weight: 650; padding: 2px 7px; border-radius: 999px; background: var(--seg); color: var(--sub); }
+.badge.win { background: rgba(47,123,246,.16); color: var(--win); }
+.badge.mac { background: rgba(142,142,152,.2); color: var(--text); }
+.devhead { display: flex; font-size: 11px; color: var(--sub); padding: 8px 8px 4px; }
+.devhead span:first-child, .dev span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.devhead span:last-child, .dev span:last-child { width: 118px; flex: none; }
+.devlist { border-radius: 8px; overflow: hidden; margin-bottom: 6px; }
+.dev { display: flex; font-size: 12.5px; padding: 6px 8px; cursor: pointer; }
+.dev:nth-child(even) { background: var(--seg); }
+.dev.on { background: var(--accent); color: #fff; }
+.dev.on span { color: #fff !important; }
+.dev span:last-child { color: var(--sub); }
+.meter { display: flex; gap: 3px; flex: 1; }
+.meter i { flex: 1; height: 12px; border-radius: 3px; background: var(--seg); }
+.meter i.lit { background: var(--green); }
+.meter i.lit.hot { background: var(--orange); }
+.full.seg { display: flex; width: 100%; }
+.full.seg button { flex: 1; }
+.kv { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: 12px; }
+.kv + .kv { border-top: 0.5px solid var(--line); }
+.kv > span:first-child { color: var(--sub); width: 104px; flex: none; }
+.kv > .v { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.kv code { font: 11.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
+.dot.on { background: var(--green); }
+.mlist { margin-top: 8px; }
+
+/* hotkeys */
+.keys { display: inline-flex; gap: 3px; flex: none; cursor: pointer; flex-wrap: wrap; max-width: 230px; }
+.keys kbd {
+  font: 600 11px var(--font); padding: 3px 6px; border-radius: 5px; background: var(--card-hi);
+  border: 0.5px solid var(--line); box-shadow: 0 1px 0 var(--line); min-width: 20px; text-align: center;
+}
+.keys.rec kbd { background: rgba(10,132,255,.16); color: var(--accent); }
+.hk-desc { font-size: 12px; color: var(--sub); flex-basis: 100%; margin-top: -2px; list-style: none; }
+.hk-desc li { padding-left: 12px; position: relative; line-height: 1.5; }
+.hk-desc li::before { content: ""; position: absolute; left: 2px; top: .62em; width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: .7; }
+.hk-desc.bad { color: var(--orange); }
+.chev { background: none; border: 0; color: var(--sub); cursor: pointer; padding: 4px; border-radius: 6px; display: grid; place-items: center; }
+.chev svg { width: 14px; height: 14px; transition: transform .15s; }
+.chev.open svg { transform: rotate(180deg); }
+.hked { width: 100%; background: var(--seg); border-radius: 9px; padding: 6px 10px; margin-top: 8px; }
+.hked .kv > span:first-child { width: 120px; }
+
+/* toggle */
+.tg { width: 38px; height: 22px; border-radius: 11px; background: var(--seg); position: relative; cursor: pointer; transition: background .2s; flex: none; border: 0; }
+.tg::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: transform .2s; }
+.tg.on { background: var(--green); }
+.tg.on::after { transform: translateX(16px); }
+
+.found { display: flex; align-items: center; gap: 10px; }
+.found + .found { border-top: 0.5px solid var(--line); padding-top: 9px; margin-top: 9px; }
+.empty { text-align: center; color: var(--sub); padding: 26px 12px; font-size: 12.5px; }
+
+/* pairing sheet */
+.sheet { position: absolute; inset: 0; background: rgba(0,0,0,.28); display: none; align-items: flex-end; z-index: 50; }
+.sheet.show { display: flex; }
+.sheet .box { background: var(--card-hi); -webkit-backdrop-filter: blur(30px); backdrop-filter: blur(30px); width: 100%; padding: 20px 18px 18px; border-radius: 16px 16px 14px 14px; text-align: center; }
+html:not(.embedded) .sheet { border-radius: 14px; }
+.code { font: 700 30px var(--mono); letter-spacing: .14em; margin: 10px 0 6px; }
+
+/* footer */
+.foot { display: flex; align-items: center; justify-content: space-between; padding: 9px 16px; border-top: 0.5px solid var(--line); color: var(--sub); font-size: 12px; }
+.foot button { background: none; border: 0; color: var(--sub); font: 500 12.5px var(--font); display: flex; align-items: center; gap: 6px; cursor: pointer; padding: 3px; border-radius: 6px; }
+.foot button:hover { color: var(--text); }
+.foot svg { width: 15px; height: 15px; }
+</style>
+</head>
+<body>
+<div class="panel">
+  <div class="head">
+    <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="8.5" height="6.5" rx="1.3"/><rect x="13" y="4" width="8.5" height="6.5" rx="1.3"/><path d="M6.7 10.5v3.2h10.6v-3.2M12 13.7V17"/><rect x="7" y="17" width="10" height="3.3" rx="1.2"/></svg></div>
+    <div class="title"><b>monkvm</b><span id="sub">…</span></div>
+    <div class="pill off" id="pill"><i></i><span id="pilltext">…</span></div>
+  </div>
+
+  <div class="tabs" id="tabs">
+    <button data-tab="home" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5 12 4l9 7.5M5.5 9.5V20h13V9.5"/></svg><span data-t="tab_home"></span></button>
+    <button data-tab="monitors"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="12.5" rx="2"/><path d="M8.5 20.5h7M12 16.5v4"/></svg><span data-t="tab_monitors"></span></button>
+    <button data-tab="hotkeys"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg><span data-t="tab_hotkeys"></span></button>
+    <button data-tab="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span data-t="tab_settings"></span></button>
+  </div>
+
+  <div class="scroll" id="scroll">
+    <div class="err" id="err" hidden></div>
+
+    <!-- HOME -->
+    <section data-sec="home">
+      <div class="card" id="upd" hidden>
+        <div class="row">
+          <div class="grow" id="updtxt"></div>
+          <button class="btn small primary" id="updbtn" data-t="update"></button>
+        </div>
+      </div>
+
+      <div id="pairsec" hidden>
+        <div class="label" data-t="connect_windows"></div>
+        <div class="card">
+          <div id="foundlist"></div>
+          <div class="row" style="justify-content:space-between">
+            <small style="color:var(--sub)" id="findhint"></small>
+            <button class="btn small" id="search"></button>
+          </div>
+        </div>
+        <div class="card manual">
+          <div style="font-weight:600" data-t="manual_title"></div>
+          <div class="sub" style="margin-top:2px" data-t="manual_hint"></div>
+          <div class="row" style="margin-top:8px">
+            <input type="text" class="grow mhost" placeholder="192.168.1.20" spellcheck="false" autocomplete="off">
+            <button class="btn small primary mconnect" data-t="paste_connect"></button>
+          </div>
+          <div class="err merr" hidden></div>
+        </div>
+      </div>
+
+      <div id="main">
+        <div class="card" id="layoutcard">
+          <div class="layout home" id="layout"></div>
+          <div class="legend"><span class="lw">Windows</span><span class="lm">Mac</span><span class="lc" data-t="cursor_here"></span></div>
+          <div class="hint" style="margin:6px 0 0" data-t="click_to_switch"></div>
+        </div>
+
+        <div class="card">
+          <div class="row">
+            <div class="ico" style="background:#5e5ce6"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg></div>
+            <div class="grow"><span data-t="kbm_now"></span><small data-t="kbm_sub"></small></div>
+            <div class="seg" id="control"><button data-v="win">Windows</button><button data-v="mac">Mac</button></div>
+          </div>
+        </div>
+
+        <div class="label" data-t="audio"></div>
+        <div class="card">
+          <div class="row stack">
+            <div class="ico" style="background:#ff375f"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg></div>
+            <div class="grow"><span data-t="headset"></span><small id="outsub"></small></div>
+            <div class="seg" id="aout"><button data-v="win">Windows</button><button data-v="maconly">Mac</button><button data-v="mac" data-t="both"></button></div>
+          </div>
+          <div class="row stack">
+            <div class="ico" style="background:#ff9f0a"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div>
+            <div class="grow"><span data-t="mic"></span><small id="micsub"></small></div>
+            <div class="seg" id="amic"><button data-v="win">Windows</button><button data-v="mac" data-t="both"></button></div>
+          </div>
+          <div id="micdev" style="width:100%;margin-top:6px" hidden>
+            <div class="kv"><span data-t="win_mic"></span><div class="v"><select id="micsel" style="max-width:190px"></select></div></div>
+            <div class="kv" id="miclvlrow" hidden><span data-t="mic_signal"></span><div class="v"><span id="miclvl" class="sub"></span></div></div>
+            <div class="row stack" id="micblock" hidden>
+              <div class="grow"><span data-t="mic_blocked" style="color:var(--orange)"></span><small data-t="mic_blocked_sub"></small></div>
+              <button class="btn small primary" id="micprivbtn" data-t="mic_blocked_btn"></button>
+            </div>
+          </div>
+          <div class="row stack" id="micinst" hidden>
+            <div class="grow"><span id="mi_title"></span><small id="mi_sub"></small></div>
+            <button class="btn small primary" id="micbtn"></button>
+            <div id="mi_pw" style="display:flex;gap:6px;width:100%;margin-top:8px" hidden>
+              <input type="password" class="grow" id="mi_pass" autocomplete="off" style="flex:1">
+              <button class="btn small primary" id="mi_go"></button>
+            </div>
+            <div id="mi_prog" style="width:100%;margin-top:8px" hidden>
+              <div class="meter" id="mi_bar"></div>
+              <div class="sub" id="mi_step" style="margin-top:4px"></div>
+            </div>
+            <div class="note" id="mi_err" style="width:100%;color:var(--red)" hidden></div>
+          </div>
+          <div class="note" id="anote" hidden></div>
+        </div>
+
+        <div class="label" data-t="test_t"></div>
+        <div class="card" id="testcard">
+          <div class="row" id="testclosed">
+            <div class="ico" style="background:#30d158"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M3 12h2M7 8v8M11 5v14M15 9v6M19 11v2"/></svg></div>
+            <div class="grow"><span data-t="test_t"></span><small id="testsub"></small></div>
+            <button class="btn small primary" id="teststart" data-t="test_start"></button>
+          </div>
+          <div id="testopen" hidden>
+            <div class="seg full" id="testseg"><button data-v="out" data-t="t_output"></button><button data-v="in" data-t="t_input"></button></div>
+            <div class="devhead"><span data-t="t_name"></span><span data-t="t_type"></span></div>
+            <div class="devlist" id="devlist"></div>
+            <div id="testin">
+              <div class="kv"><span data-t="t_level"></span><div class="v meter" id="m_in"></div></div>
+              <div class="kv" id="k_recv"><span data-t="t_recv"></span><div class="v meter" id="m_recv"></div></div>
+              <div class="kv" id="k_apps"><span data-t="t_apps"></span><div class="v meter" id="m_apps"></div></div>
+              <div class="sub" id="appsinfo" style="margin:2px 0 4px" hidden></div>
+              <div class="kv" id="k_send"><span data-t="t_send"></span><div class="v meter" id="m_send"></div></div>
+              <div class="sub" id="sendinfo" style="margin:2px 0 4px"></div>
+              <div class="row" id="r_monitor">
+                <div class="grow"><span data-t="t_hear"></span><small data-t="t_hear_sub"></small></div>
+                <button class="tg" id="hear"></button>
+              </div>
+              <div class="row" id="r_record">
+                <div class="grow"><span data-t="t_rec"></span><small data-t="t_rec_sub"></small></div>
+                <button class="btn small" id="recbtn" data-t="t_rec_btn"></button>
+              </div>
+            </div>
+            <div id="testout">
+              <div class="row">
+                <div class="grow"><span data-t="t_tone"></span><small id="tonesub"></small></div>
+                <button class="btn small" id="tonebtn" data-t="t_play"></button>
+              </div>
+            </div>
+            <div class="note" id="testerr" hidden></div>
+            <div style="text-align:right;margin-top:8px"><button class="btn small" id="teststop" data-t="t_close"></button></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MONITORS -->
+    <section data-sec="monitors" hidden>
+      <div class="empty" id="mon_empty" hidden></div>
+      <div id="mon_main">
+        <div class="label" data-t="arrangement"></div>
+        <div class="card">
+          <div class="layout edit" id="arr"></div>
+          <div class="hint" style="margin:8px 0 0" data-t="arrange_hint"></div>
+        </div>
+        <div class="label" data-t="computers"></div>
+        <div class="card" id="computers"></div>
+        <div class="label" data-t="monitors"></div>
+        <div id="mlist"></div>
+        <div class="btns">
+          <button class="btn" id="probe" data-t="read_inputs"></button>
+        </div>
+        <div class="hint" data-t="read_inputs_hint"></div>
+      </div>
+    </section>
+
+    <!-- HOTKEYS -->
+    <section data-sec="hotkeys" hidden>
+      <div class="empty" id="hk_empty" hidden></div>
+      <div id="hk_main">
+        <div class="hint" style="margin-top:10px" data-t="hk_hint"></div>
+        <div class="card" id="hotkeys"></div>
+        <div class="btns"><button class="btn" id="hkadd" data-t="hk_add"></button></div>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section data-sec="settings" hidden>
+      <div class="label" data-t="appearance"></div>
+      <div class="card">
+        <div class="row">
+          <div class="grow" data-t="language"></div>
+          <div class="seg" id="langseg"><button data-v="" data-t="auto"></button><button data-v="en">English</button><button data-v="tr">Türkçe</button></div>
+        </div>
+        <div class="row">
+          <div class="grow" data-t="theme"></div>
+          <div class="seg" id="themeseg"><button data-v="" data-t="system"></button><button data-v="light" data-t="light"></button><button data-v="dark" data-t="dark"></button></div>
+        </div>
+      </div>
+
+      <div class="label" data-t="general"></div>
+      <div class="card">
+        <div class="row">
+          <div class="ico" style="background:#34c759"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"/></svg></div>
+          <div class="grow"><span data-t="autostart"></span><small data-t="autostart_sub"></small></div>
+          <button class="tg" id="autotg"></button>
+        </div>
+        <div class="row" id="pinrow" hidden>
+          <div class="ico" style="background:#5e5ce6"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5M8 3h8l-1 6 3 4H6l3-4z"/></svg></div>
+          <div class="grow"><span data-t="pin"></span><small data-t="pin_sub"></small></div>
+          <button class="tg" id="pintg"></button>
+        </div>
+        <div class="row" id="macinrow">
+          <div class="ico" style="background:#0a84ff"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 7v4"/></svg></div>
+          <div class="grow"><span data-t="macin"></span><small data-t="macin_sub"></small></div>
+          <button class="tg" id="macintg"></button>
+        </div>
+        <div class="row stack" id="powerrow">
+          <div class="ico" style="background:#1c1c1f"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></div>
+          <div class="grow"><span data-t="power"></span><small data-t="power_sub"></small></div>
+          <div class="seg" id="powerseg"><button data-v="off" data-t="power_off"></button><button data-v="windows" data-t="power_win"></button><button data-v="custom" data-t="power_custom"></button></div>
+          <div id="powermin" style="display:flex;align-items:center;gap:8px;width:100%;margin-top:8px" hidden>
+            <span class="sub" style="flex:1" data-t="power_after"></span>
+            <select id="powersel"></select>
+          </div>
+        </div>
+      </div>
+
+      <div class="label" data-t="updates"></div>
+      <div class="card">
+        <div class="row">
+          <div class="grow"><span id="upd_ver"></span><small id="upd_state"></small></div>
+          <button class="btn small" id="upd_check" data-t="check_now"></button>
+        </div>
+        <div class="row">
+          <div class="grow"><span data-t="channel"></span><small data-t="channel_sub"></small></div>
+          <div class="seg" id="chanseg"><button data-v="stable" data-t="stable"></button><button data-v="beta" data-t="beta"></button></div>
+        </div>
+        <div class="row stack">
+          <div class="grow"><span data-t="other_version"></span><small data-t="other_version_sub"></small></div>
+          <div style="display:flex;gap:8px;width:100%;margin-top:8px">
+            <select id="upd_list" style="flex:1;max-width:none"></select>
+            <button class="btn small" id="upd_go" data-t="install"></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="label" data-t="pairing"></div>
+      <div class="card" id="pair_win">
+        <div class="row">
+          <div class="grow"><span data-t="pair_key"></span><small data-t="pair_key_sub"></small></div>
+          <button class="btn small" id="copykey" data-t="copy"></button>
+        </div>
+      </div>
+      <div class="card manual" id="pair_mac">
+        <div class="sub" id="hostline"></div>
+        <div class="sub" style="margin-top:4px" data-t="manual_hint"></div>
+        <div class="row" style="margin-top:8px">
+          <input type="text" class="grow mhost" placeholder="192.168.1.20" spellcheck="false" autocomplete="off">
+          <button class="btn small primary mconnect" data-t="paste_connect"></button>
+        </div>
+        <div class="err merr" hidden></div>
+        <div class="btns"><button class="btn" id="search2" data-t="search_again"></button></div>
+      </div>
+
+      <div class="label" data-t="tools"></div>
+      <div class="card">
+        <div class="row" id="redetect_row">
+          <div class="grow"><span data-t="redetect"></span><small data-t="redetect_sub"></small></div>
+          <button class="btn small" id="redetect" data-t="redetect_btn"></button>
+        </div>
+        <div class="row">
+          <div class="grow"><span data-t="detect"></span><small data-t="detect_sub"></small></div>
+          <button class="btn small" data-cmd="detect" data-t="run"></button>
+        </div>
+        <div class="btns">
+          <button class="btn" data-cmd="open_config" data-t="open_config"></button>
+          <button class="btn" data-cmd="open_logs" data-t="open_logs"></button>
+          <button class="btn" data-cmd="diag" data-t="diag"></button>
+        </div>
+      </div>
+      <div class="hint" style="text-align:center;margin-top:14px">monkvm · MIT · github.com/edaaoneerr/monkvm</div>
+    </section>
+  </div>
+
+  <div class="foot">
+    <span id="ver"></span>
+    <button id="quit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"/></svg><span data-t="quit"></span></button>
+  </div>
+
+  <div class="sheet" id="sheet"><div class="box">
+    <b id="pairtitle"></b>
+    <div class="code" id="paircode">000 000</div>
+    <div style="color:var(--sub);font-size:12px" id="pairhint"></div>
+    <div class="btns"><button class="btn" id="pairno"></button><button class="btn primary" id="pairyes" data-t="accept"></button></div>
+  </div></div>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+const send = (o) => {
+  const s = JSON.stringify(o);
+  if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(s);
+  else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.monkvm) window.webkit.messageHandlers.monkvm.postMessage(s);
+  else console.log("send", s);
+};
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// ------------------------------------------------------------ strings --
+const STR = {
+  en: {
+    tab_home: "Home", tab_monitors: "Monitors", tab_hotkeys: "Hotkeys", tab_settings: "Settings",
+    connected: "CONNECTED", not_connected: "NOT CONNECTED", connecting: "CONNECTING",
+    searching_windows: "Looking for Windows…", waiting_mac: "Waiting for the Mac…",
+    update: "Update", update_ready: "New version ready",
+    connect_windows: "Connect to Windows", find_hint: "Windows PCs on the same network", find_pick: "Pick the computer to connect to",
+    scanning: "Scanning the network…", search: "Search", searching: "Searching…", pair: "Pair",
+    manual_title: "Connect by address", manual_hint: "On Windows: Settings → Copy pairing key. Then type the Windows IP here and press the button.",
+    paste_connect: "Paste key & connect", host_now: "Windows address: ", search_again: "Search the network again",
+    cursor_here: "Cursor is here", click_to_switch: "Click a monitor to switch its input.",
+    kbm_now: "Keyboard and mouse", kbm_sub: "Crossing at a screen edge always works",
+    audio: "Sound", headset: "Headset sound", both: "Both",
+    out_both: "Windows and Mac together", out_maconly: "Only Mac (Windows apps muted)", out_win: "Only Windows",
+    mic: "Microphone", mic_mac: "Works on Windows and on the Mac at the same time. Mac apps see it under the Windows microphone's name.", mic_win: "Only on Windows",
+    mic_missing: "Virtual microphone not installed", mic_missing_sub: "Lets Mac apps use the Windows microphone. macOS asks for your password once.", install: "Install",
+    arrangement: "Physical arrangement", arrange_hint: "Drag the monitors so they match your desk. Cursor crossing follows this layout.",
+    computers: "Computers", monitors: "Monitors", this_pc: "This PC", not_connected_l: "not connected",
+    win_id: "Windows ID", mac_id: "Mac ID", win_input: "Windows input", mac_input: "Mac input",
+    not_set: "Choose…", seen: "seen", not_seen: "not seen", rename: "Rename", show_win: "Show Windows", show_mac: "Show Mac",
+    always: "always", special: "Uses a special switching method from config.toml (e.g. LG alternate protocol).",
+    special_change: "Changing it here replaces that method with standard DDC/CI.",
+    read_inputs: "Read monitor inputs (DDC/CI)", reading: "Reading…",
+    read_inputs_hint: "Asks each monitor which inputs it has. Pick the input each computer is plugged into. Monitors without DDC/CI can still be switched with their own buttons.",
+    connect_first: "Connect the Mac to Windows first. Monitors and hotkeys are set up on Windows.",
+    no_monitors: "No external monitor found. Plug one in, then Settings → Detect monitors again.",
+    hk_hint: "Click a shortcut and press the new keys (Esc cancels). Open a row to choose what it does.",
+    hk_add: "Add hotkey", press_keys: "Press keys…", run: "Run", delete: "Delete",
+    keep: "keep", toggle: "the other one (⇄)", dynamic: "follows the cursor", kbm: "Keyboard/mouse", headset_short: "Headset",
+    to_win: "→ Windows", to_mac: "→ Mac", toggle_s: "switch", kbm_to: "keyboard/mouse", nothing: "does nothing yet",
+    invalid: "invalid — check config.toml",
+    appearance: "Appearance", language: "Language", theme: "Theme", auto: "Auto", system: "System", light: "Light", dark: "Dark",
+    general: "General", autostart: "Start at login", autostart_sub: "monkvm starts by itself when you sign in",
+    pairing: "Pairing", pair_key: "Pairing key", pair_key_sub: "For connecting a Mac by address", copy: "Copy", copied: "Copied",
+    tools: "Tools", redetect: "Detect monitors again", redetect_sub: "Rebuilds monitors and hotkeys from what Windows sees. The old file is kept as config.toml.bak.",
+    redetect_btn: "Detect", confirm: "Sure?", detect: "Read current inputs", detect_sub: "Updates which computer each monitor shows",
+    open_config: "Config file", open_logs: "Logs", diag: "Diagnostics", quit: "Quit",
+    pair_request: "Pairing request", pair_same: "Accept if the other computer shows the same code.", reject: "Reject", close: "Close", accept: "Accept",
+    main: "main", unknown: "?",
+    l_show: "{m} monitor → {c}", l_toggle: "{m} monitor → the other computer (Windows ⇄ Mac)", l_kbm: "Keyboard and mouse go to {c}",
+    l_dyn: "Keyboard and mouse follow the monitor under the cursor", l_audio: "Headset sound: {c}", l_audio_t: "Headset sound switches",
+    pin: "Always show on the taskbar", pin_sub: "The monkvm icon stays next to the clock instead of under the ^ arrow",
+    macin: "Mac's own mouse and keyboard cross to Windows", macin_sub: "Push the Mac's trackpad, mouse or keyboard cursor past the edge toward a monitor that shows Windows and they drive Windows. Touching the Windows mouse or coming back ends it.",
+    power: "Turn monitors off together", power_sub: "When you are away, both computers turn their displays off, so a monitor wired to both really goes dark (good for OLED). Any input wakes both.",
+    power_off: "Off", power_win: "Windows timer", power_custom: "Custom", power_after: "After this long without input on either computer", min: "min",
+    test_t: "Sound test", test_sub_win: "Devices, live microphone level, hear yourself, test sound", test_sub_mac: "Mac devices, live microphone level, hear yourself, test sound", test_start: "Open",
+    t_output: "Output", t_input: "Input", t_name: "Name", t_type: "Type", t_level: "Input level", t_recv: "From Windows", t_send: "Sent to the Mac",
+    t_hear: "Hear myself", t_hear_sub: "Plays this microphone on the output selected under Output (use headphones)",
+    t_apps: "Reaching Mac apps", apps_nodrv: "The virtual microphone is not running: install or update it above.", apps_idle: "Shows a level while an app (or this test with the Windows microphone selected) records from it.",
+    t_rec: "Record and play back", t_rec_sub: "3 seconds from the selected input (pick \"monkvm Mikrofon\" to test the whole way from Windows)", t_rec_btn: "Record 3 s", t_recording: "Recording…", t_playing: "Playing…",
+    t_tone: "Play a test sound", t_tone_sub_win: "On the selected device (your headset)", t_tone_sub_mac: "On the selected Mac output; reaches the headset when the Mac's sound goes there", t_play: "Play", t_close: "Close test",
+    t_default: "Default", k_builtin: "Built-in", k_virtual: "Virtual", k_usb: "USB", k_bluetooth: "Bluetooth", k_continuity: "Continuity", k_airplay: "AirPlay", k_display: "Display", k_other: "",
+    send_off: "The microphone is not set to the Mac (Sound → Microphone → Mac).", send_nomac: "No audio connection from the Mac yet: Windows Firewall may block monkvm (UDP 24812). Allow monkvm on private networks.", send_ok: "{n} packets sent to the Mac.",
+    mi_sub: "Lets Mac apps use the Windows microphone. Needs your Mac password once.", mi_pass: "Mac password", mi_s0: "Starting…", mi_s1: "Checking the password…", mi_s2: "Copying the driver…", mi_s3: "Restarting the Mac's sound (a second of silence)…", mi_s4: "Waiting for the microphone to appear…", mi_fail: "Could not install", mi_done: "Virtual microphone ready ✓", mi_done_sub: "Mac apps can now pick the Windows microphone. Try it under Sound test.",
+    no_sig: "no signal", drv_old: "A newer virtual microphone is available", drv_old_sub: "Needed for your voice to reach Mac apps. macOS asks for your password once.", update_btn: "Update",
+    win_mic: "Microphone on Windows", default_dev: "Windows default", mic_signal: "Signal reaching the Mac", no_signal: "none — check the microphone on Windows", silent: "arrives — quiet right now (talk to see it move)",
+    mic_blocked: "Windows blocks the microphone for apps", mic_blocked_sub: "Turn on \"Let desktop apps access your microphone\" in Windows Settings, or monkvm only sends silence.", mic_blocked_btn: "Open settings",
+    updates: "Updates", check_now: "Check", channel: "Channel", channel_sub: "Beta also offers test builds of new changes",
+    stable: "Stable", beta: "Beta", other_version: "Install another version", other_version_sub: "Go back to an earlier build at any time. Your settings stay (a copy is saved in backups/).",
+    up_to_date: "Up to date", version_l: "Version", test_build: "test build",
+  },
+  tr: {
+    tab_home: "Ana", tab_monitors: "Monitörler", tab_hotkeys: "Kısayollar", tab_settings: "Ayarlar",
+    connected: "BAĞLI", not_connected: "BAĞLI DEĞİL", connecting: "BAĞLANIYOR",
+    searching_windows: "Windows aranıyor…", waiting_mac: "Mac bekleniyor…",
+    update: "Güncelle", update_ready: "Yeni sürüm hazır",
+    connect_windows: "Windows'a bağlan", find_hint: "Aynı ağdaki Windows bilgisayarlar", find_pick: "Bağlanmak istediğin bilgisayarı seç",
+    scanning: "Ağ taranıyor…", search: "Ara", searching: "Aranıyor…", pair: "Eşleş",
+    manual_title: "Adresle bağlan", manual_hint: "Windows'ta: Ayarlar → Eşleştirme anahtarını kopyala. Sonra Windows IP'sini buraya yaz ve düğmeye bas.",
+    paste_connect: "Anahtarı yapıştır ve bağlan", host_now: "Windows adresi: ", search_again: "Ağda yeniden ara",
+    cursor_here: "İmleç burada", click_to_switch: "Girişini değiştirmek için monitöre tıkla.",
+    kbm_now: "Klavye ve fare", kbm_sub: "Ekran kenarından geçiş her zaman çalışır",
+    audio: "Ses", headset: "Kulaklık sesi", both: "İkisi de",
+    out_both: "Windows ve Mac sesi birlikte", out_maconly: "Sadece Mac sesi (Windows sesleri kısılır)", out_win: "Sadece Windows sesi",
+    mic: "Mikrofon", mic_mac: "Windows'ta ve Mac'te aynı anda çalışır. Mac uygulamaları onu Windows'taki mikrofonun adıyla görür.", mic_win: "Sadece Windows'ta",
+    mic_missing: "Sanal mikrofon kurulu değil", mic_missing_sub: "Mac uygulamalarının Windows mikrofonunu kullanabilmesi için. Mac şifren bir kez sorulur.", install: "Kur",
+    arrangement: "Fiziksel yerleşim", arrange_hint: "Monitörleri masandaki gibi sürükleyip yerleştir. İmleç geçişi bu düzeni izler.",
+    computers: "Bilgisayarlar", monitors: "Monitörler", this_pc: "Bu PC", not_connected_l: "bağlı değil",
+    win_id: "Windows kimliği", mac_id: "Mac kimliği", win_input: "Windows girişi", mac_input: "Mac girişi",
+    not_set: "Seç…", seen: "görünüyor", not_seen: "görünmüyor", rename: "Yeniden adlandır", show_win: "Windows'u göster", show_mac: "Mac'i göster",
+    always: "her zaman", special: "config.toml'daki özel geçiş yöntemini kullanıyor (ör. LG alternatif protokolü).",
+    special_change: "Buradan değiştirirsen bu yöntem standart DDC/CI ile değişir.",
+    read_inputs: "Monitör girişlerini oku (DDC/CI)", reading: "Okunuyor…",
+    read_inputs_hint: "Her monitöre hangi girişleri olduğunu sorar. Her bilgisayarın takılı olduğu girişi seç. DDC/CI desteklemeyen monitörler kendi tuşlarıyla yine değiştirilebilir.",
+    connect_first: "Önce Mac'i Windows'a bağla. Monitörler ve kısayollar Windows'ta ayarlanır.",
+    no_monitors: "Harici monitör bulunamadı. Bir monitör tak, sonra Ayarlar → Monitörleri yeniden algıla.",
+    hk_hint: "Kısayola tıkla ve yeni tuşlara bas (Esc iptal). Ne yapacağını seçmek için satırı aç.",
+    hk_add: "Kısayol ekle", press_keys: "Tuşlara bas…", run: "Çalıştır", delete: "Sil",
+    keep: "aynı kalsın", toggle: "öbür bilgisayar (⇄)", dynamic: "imleci takip eder", kbm: "Klavye/fare", headset_short: "Kulaklık",
+    to_win: "→ Windows", to_mac: "→ Mac", toggle_s: "değiştir", kbm_to: "klavye/fare", nothing: "henüz bir şey yapmıyor",
+    invalid: "geçersiz — config.toml'u kontrol et",
+    appearance: "Görünüm", language: "Dil", theme: "Tema", auto: "Otomatik", system: "Sistem", light: "Açık", dark: "Koyu",
+    general: "Genel", autostart: "Bilgisayar açılınca başlat", autostart_sub: "Oturum açınca monkvm kendiliğinden çalışır",
+    pairing: "Eşleştirme", pair_key: "Eşleştirme anahtarı", pair_key_sub: "Mac'i adresle bağlamak için", copy: "Kopyala", copied: "Kopyalandı",
+    tools: "Araçlar", redetect: "Monitörleri yeniden algıla", redetect_sub: "Monitörleri ve kısayolları Windows'un gördüğüne göre yeniden kurar. Eski dosya config.toml.bak olarak saklanır.",
+    redetect_btn: "Algıla", confirm: "Emin misin?", detect: "Girişleri şimdi oku", detect_sub: "Her monitörün hangi bilgisayarı gösterdiğini günceller",
+    open_config: "Ayar dosyası", open_logs: "Kayıtlar", diag: "Teşhis raporu", quit: "Çıkış",
+    pair_request: "Eşleşme isteği", pair_same: "Diğer bilgisayardaki kodla aynıysa onayla.", reject: "Reddet", close: "Kapat", accept: "Onayla",
+    main: "ana", unknown: "?",
+    l_show: "{m} monitörü → {c}", l_toggle: "{m} monitörü → öbür bilgisayara geçer (Windows ⇄ Mac)", l_kbm: "Klavye ve fare → {c}",
+    l_dyn: "Klavye ve fare, imlecin olduğu monitörü takip eder", l_audio: "Kulaklık sesi: {c}", l_audio_t: "Kulaklık sesi değişir",
+    pin: "Görev çubuğunda hep göster", pin_sub: "monkvm simgesi ^ okunun altına gizlenmez, saatin yanında durur",
+    macin: "Mac'in kendi faresi ve klavyesi Windows'a geçsin", macin_sub: "Mac'in trackpad'i, faresi ya da klavyesi, imleci Windows'u gösteren monitöre doğru kenardan itince Windows'u kullanır. Windows faresine dokununca ya da geri dönünce biter.",
+    power: "Monitörleri birlikte kapat", power_sub: "Uzaktayken iki bilgisayar da ekranlarını kapatır; iki bilgisayara bağlı monitör de gerçekten kararır (OLED için iyi). Herhangi bir girdi ikisini de uyandırır.",
+    power_off: "Kapalı", power_win: "Windows süresi", power_custom: "Özel", power_after: "İki bilgisayarda da bu kadar süre girdi olmazsa", min: "dk",
+    test_t: "Ses testi", test_sub_win: "Cihazlar, canlı mikrofon seviyesi, kendini dinle, test sesi", test_sub_mac: "Mac cihazları, canlı mikrofon seviyesi, kendini dinle, test sesi", test_start: "Aç",
+    t_output: "Çıkış", t_input: "Giriş", t_name: "Ad", t_type: "Tür", t_level: "Giriş seviyesi", t_recv: "Windows'tan gelen", t_send: "Mac'e giden",
+    t_hear: "Kendi sesimi dinle", t_hear_sub: "Bu mikrofonu Çıkış'ta seçili cihazda çalar (kulaklıkla dene)",
+    t_apps: "Mac uygulamalarına giden", apps_nodrv: "Sanal mikrofon çalışmıyor: yukarıdan kur ya da güncelle.", apps_idle: "Bir uygulama (ya da Giriş'te Windows mikrofonu seçiliyken bu test) ondan kayıt yaparken seviye gösterir.",
+    t_rec: "Kaydet ve dinlet", t_rec_sub: "Seçili girişten 3 saniye (Windows'tan Mac'e tüm yolu denemek için \"monkvm Mikrofon\"u seç)", t_rec_btn: "3 sn kaydet", t_recording: "Kaydediliyor…", t_playing: "Çalınıyor…",
+    t_tone: "Test sesi çal", t_tone_sub_win: "Seçili cihazda (kulaklığın)", t_tone_sub_mac: "Seçili Mac çıkışında; Mac sesi kulaklığa gidiyorsa kulaklıkta duyulur", t_play: "Çal", t_close: "Testi kapat",
+    t_default: "Varsayılan", k_builtin: "Dahili", k_virtual: "Sanal", k_usb: "USB", k_bluetooth: "Bluetooth", k_continuity: "Süreklilik", k_airplay: "AirPlay", k_display: "Ekran", k_other: "",
+    send_off: "Mikrofon Mac'e yönlendirilmemiş (Ses → Mikrofon → Mac).", send_nomac: "Mac'ten ses bağlantısı gelmiyor: Windows Güvenlik Duvarı monkvm'i engelliyor olabilir (UDP 24812). monkvm'e özel ağlarda izin ver.", send_ok: "Mac'e {n} paket gönderildi.",
+    mi_sub: "Mac uygulamalarının Windows mikrofonunu kullanabilmesi için. Mac şifren bir kez gerekir.", mi_pass: "Mac şifren", mi_s0: "Başlıyor…", mi_s1: "Şifre doğrulanıyor…", mi_s2: "Sürücü kopyalanıyor…", mi_s3: "Mac'in ses sistemi yeniden başlatılıyor (bir saniyelik sessizlik)…", mi_s4: "Mikrofonun görünmesi bekleniyor…", mi_fail: "Kurulamadı", mi_done: "Sanal mikrofon hazır ✓", mi_done_sub: "Mac uygulamaları artık Windows mikrofonunu seçebilir. Ses testi'nden deneyebilirsin.",
+    no_sig: "sinyal yok", drv_old: "Sanal mikrofonun yeni sürümü var", drv_old_sub: "Sesinin Mac uygulamalarına ulaşması için gerekli. Mac şifren bir kez sorulur.", update_btn: "Güncelle",
+    win_mic: "Windows'taki mikrofon", default_dev: "Windows varsayılanı", mic_signal: "Mac'e gelen sinyal", no_signal: "yok — Windows'taki mikrofonu kontrol et", silent: "geliyor — şu an sessiz (konuşunca hareket eder)",
+    mic_blocked: "Windows mikrofonu uygulamalara kapatmış", mic_blocked_sub: "Windows Ayarları'nda \"Masaüstü uygulamalarının mikrofonunuza erişmesine izin ver\"i aç, yoksa monkvm Mac'e sadece sessizlik gönderir.", mic_blocked_btn: "Ayarları aç",
+    updates: "Güncellemeler", check_now: "Denetle", channel: "Kanal", channel_sub: "Beta, yeni değişikliklerin test sürümlerini de getirir",
+    stable: "Kararlı", beta: "Beta", other_version: "Başka bir sürüm kur", other_version_sub: "İstediğin an eski bir sürüme dönebilirsin. Ayarların kalır (bir kopyası backups/ klasörüne kaydedilir).",
+    up_to_date: "Güncel", version_l: "Sürüm", test_build: "test sürümü",
+  },
+};
+let LANG = "en";
+const t = (k) => (STR[LANG] && STR[LANG][k]) || STR.en[k] || k;
+
+const INPUTS = { 1: "VGA 1", 2: "VGA 2", 3: "DVI 1", 4: "DVI 2", 15: "DisplayPort 1", 16: "DisplayPort 2", 17: "HDMI 1", 18: "HDMI 2", 19: "HDMI 3", 27: "USB-C" };
+const inputName = (v) => INPUTS[v & 0xff] || "0x" + (v & 0xff).toString(16).toUpperCase().padStart(2, "0");
+
+const OS = {
+  win: '<svg class="os" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.5v7H3zM11.5 4.4 21 3v8.5h-9.5zM3 12.5h7.5v7L3 18.5zM11.5 12.5H21V21l-9.5-1.4z"/></svg>',
+  mac: '<svg class="os" viewBox="0 0 24 24" fill="currentColor"><path d="M16.4 12.6c0-2.4 2-3.5 2-3.6-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.2-2.8.8-3.5.8s-1.8-.8-3-.8C7 7.3 5.6 8.2 4.8 9.6c-1.6 2.8-.4 7 1.2 9.2.8 1.1 1.7 2.3 2.8 2.3 1.1-.1 1.6-.7 2.9-.7 1.4 0 1.7.7 2.9.7 1.2 0 2-1.1 2.7-2.2.9-1.3 1.2-2.5 1.2-2.6 0 0-2.3-.9-2.3-3.7zM14.2 5.6c.6-.7 1-1.8.9-2.8-.9 0-2 .6-2.6 1.4-.6.6-1.1 1.7-.9 2.7 1 .1 2-.5 2.6-1.3z"/></svg>'
+};
+const CHEV = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
+const NAMES = { win: "Windows", mac: "Mac" };
+
+let S = null;
+let TAB = "home";
+let recording = -1;
+let openHk = -1;
+let drag = null;
+let MICPW = false;
+const sigs = {};
+// Rebuild a block only when its data changed and the person is not using it
+// (the state arrives every second while the panel is open).
+function rebuild(key, el, data, fn) {
+  const sig = JSON.stringify(data) + LANG;
+  if (sigs[key] === sig) return;
+  if (el.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName)) return;
+  sigs[key] = sig;
+  fn();
+}
+
+// ------------------------------------------------------- theme & lang --
+const darkMQ = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+function applyPrefs() {
+  const P = (S && S.prefs) || {};
+  const nav = (navigator.language || "en").toLowerCase();
+  const lang = P.lang || (nav.startsWith("tr") ? "tr" : "en");
+  const sysDark = !!(darkMQ && darkMQ.matches);
+  const dark = P.theme ? P.theme === "dark" : sysDark;
+  const root = document.documentElement;
+  root.dataset.theme = dark ? "dark" : "light";
+  // The native backdrop follows the system theme: go solid when forced.
+  root.classList.toggle("opaque", !!P.theme && dark !== sysDark);
+  if (lang !== LANG || !root.dataset.lang) {
+    LANG = lang;
+    root.lang = lang;
+    root.dataset.lang = lang;
+    for (const el of $$("[data-t]")) el.textContent = t(el.dataset.t);
+  }
+}
+if (darkMQ && darkMQ.addEventListener) darkMQ.addEventListener("change", () => render());
+
+function seg(el, value, enabled, onpick) {
+  for (const b of el.querySelectorAll("button")) {
+    b.classList.toggle("on", b.dataset.v === value);
+    b.disabled = !enabled;
+    b.onclick = () => { if (b.dataset.v !== value) onpick(b.dataset.v); };
+  }
+}
+
+function keysHtml(k) {
+  return k.split("+").map((p) => `<kbd>${esc(p.replace("Ctrl", "⌃ Ctrl").replace("Alt", "⌥ Alt").replace("Shift", "⇧").replace("Win", "⊞/⌘"))}</kbd>`).join("");
+}
+
+// ------------------------------------------------------------- render --
+function render() {
+  applyPrefs();
+  if (!S) return;
+  const here = S.here || "win";
+  const mons = S.monitors || [];
+  $("sub").textContent = S.connected
+    ? (S.peer || "Mac") + (S.rtt_ms != null ? ` · ${S.rtt_ms.toFixed(1)} ms` : "")
+    : (here === "mac" ? t("searching_windows") : t("waiting_mac"));
+  $("pill").classList.toggle("off", !S.connected);
+  $("pilltext").textContent = S.connected ? t("connected") : t("not_connected");
+  $("ver").textContent = "monkvm v" + (S.version || "");
+  for (const b of $$("#tabs button")) b.classList.toggle("on", b.dataset.tab === TAB);
+  for (const s of $$("section[data-sec]")) s.hidden = s.dataset.sec !== TAB;
+
+  const err = S.mac_error && !S.connected ? S.mac_error : (S.error || "");
+  $("err").hidden = !err;
+  $("err").textContent = err;
+
+  renderHome(here, mons);
+  renderMonitors(here, mons);
+  renderHotkeys(here, mons);
+  renderSettings(here);
+  renderPairing();
+}
+
+function renderHome(here, mons) {
+  const U = S.update || {};
+  $("upd").hidden = !(U.available || U.note);
+  $("updtxt").innerHTML = U.available ? `${esc(t("update_ready"))}<small>v${esc(U.available)}${U.note ? " · " + esc(U.note) : ""}</small>` : esc(U.note || "");
+  $("updbtn").hidden = !U.available || U.busy;
+  $("updbtn").onclick = () => send({ cmd: "update" });
+
+  const needPair = here === "mac" && !S.connected;
+  $("pairsec").hidden = !needPair;
+  $("main").hidden = needPair;
+  if (needPair) {
+    const F = S.found || {};
+    const list = F.list || [];
+    rebuild("found", $("foundlist"), list, () => {
+      $("foundlist").innerHTML = list.map((f, i) => `<div class="found row"><div class="ico" style="background:#2f7bf6">${OS.win}</div><div class="grow">${esc(f.name)}<small>${esc(f.ip)}</small></div><button class="btn small primary" data-i="${i}">${esc(t("pair"))}</button></div>`).join("");
+      $$("button", $("foundlist")).forEach((b) => b.onclick = () => { const f = list[+b.dataset.i]; send({ cmd: "pair_start", ip: f.ip, port: f.port }); });
+    });
+    $("search").textContent = F.searching ? t("searching") : t("search");
+    $("search").disabled = !!F.searching;
+    $("findhint").textContent = list.length ? t("find_pick") : (F.searching ? t("scanning") : t("find_hint"));
+    if (!F.searching && !list.length && !window.__searched) { window.__searched = true; send({ cmd: "discover" }); }
+  }
+  $("layoutcard").hidden = !mons.length;
+  drawLayout($("layout"), mons, false);
+
+  seg($("control"), S.control, S.connected, (v) => send({ cmd: "control", to: v }));
+  const A = S.audio || {};
+  seg($("aout"), A.output, S.connected, (v) => send({ cmd: "audio", output: v }));
+  seg($("amic"), A.mic, S.connected, (v) => send({ cmd: "audio", mic: v }));
+  $("outsub").textContent = { mac: t("out_both"), maconly: t("out_maconly") }[A.output] || t("out_win");
+  $("micsub").textContent = A.mic === "mac" ? t("mic_mac") : t("mic_win");
+  const WI = A.win_inputs || {};
+  $("micdev").hidden = A.mic !== "mac" || !S.connected;
+  rebuild("micsel", $("micsel"), [WI, A.win_input, LANG], () => {
+    const list = WI.list || [];
+    const cur = A.win_input || "";
+    const opts = [`<option value="" ${cur ? "" : "selected"}>${esc(t("default_dev"))}${WI.default ? " (" + esc(WI.default) + ")" : ""}</option>`]
+      .concat(list.map((n) => `<option value="${esc(n)}" ${cur && n.toLowerCase().includes(cur.toLowerCase()) ? "selected" : ""}>${esc(n)}</option>`));
+    if (cur && !list.some((n) => n.toLowerCase().includes(cur.toLowerCase()))) opts.push(`<option selected>${esc(cur)}</option>`);
+    $("micsel").innerHTML = opts.join("");
+  });
+  $("micsel").onchange = () => send({ cmd: "audio_input", name: $("micsel").value });
+  $("miclvlrow").hidden = true; // one level meter is enough: it lives in Sound test
+  $("micblock").hidden = !(A.mic_blocked && A.mic === "mac" && S.connected);
+  $("micprivbtn").onclick = () => send({ cmd: "mic_privacy" });
+  if (A.mic_here) {
+    const lv = A.mic_level;
+    $("miclvl").textContent = lv == null ? t("no_signal") : lv === 0 ? t("silent") : "▮".repeat(Math.max(1, Math.round(lv / 20))) + "▯".repeat(5 - Math.max(1, Math.round(lv / 20)));
+    $("miclvl").style.color = lv ? "var(--green)" : "var(--orange)";
+  }
+  const drvOld = S.mic_driver_state === "outdated";
+  const MI = S.mic_install || {};
+  const busy = MI.step != null && !MI.done && !MI.error;
+  $("micinst").hidden = !(here === "mac" && (S.mic_driver === false || drvOld || busy || MI.error || MI.done));
+  $("mi_title").textContent = MI.done ? t("mi_done") : t(drvOld ? "drv_old" : "mic_missing");
+  $("mi_sub").textContent = MI.done ? t("mi_done_sub") : t(drvOld ? "drv_old_sub" : "mi_sub");
+  $("micbtn").hidden = busy || MI.done || MICPW;
+  $("micbtn").textContent = t(drvOld ? "update_btn" : "install");
+  $("micbtn").onclick = () => { MICPW = true; render(); setTimeout(() => $("mi_pass").focus(), 30); };
+  $("mi_pw").hidden = !MICPW || busy;
+  $("mi_pass").placeholder = t("mi_pass");
+  $("mi_go").textContent = t(drvOld ? "update_btn" : "install");
+  const go = () => { const pw = $("mi_pass").value; if (!pw) return; $("mi_pass").value = ""; MICPW = false; send({ cmd: "install_mic", password: pw }); };
+  $("mi_go").onclick = go;
+  $("mi_pass").onkeydown = (e) => { if (e.key === "Enter") go(); if (e.key === "Escape") { MICPW = false; render(); } };
+  $("mi_prog").hidden = !busy;
+  if (busy) {
+    meter($("mi_bar"), (MI.step / (MI.total || 4)) * 62.5);
+    $("mi_step").textContent = `${MI.step}/${MI.total || 4} · ` + t(["mi_s0", "mi_s1", "mi_s2", "mi_s3", "mi_s4"][MI.step] || "mi_s0");
+  }
+  $("mi_err").hidden = !MI.error;
+  $("mi_err").textContent = MI.error ? t("mi_fail") + ": " + MI.error : "";
+  renderTest(here);
+  $("anote").hidden = !A.note;
+  $("anote").textContent = A.note || "";
+}
+
+// Monitor drawing.  Home: click switches the input, small gaps for looks.
+// Edit (Monitors tab): true positions, drag to rearrange.
+function geometry(L, mons, gap) {
+  const minx = Math.min(...mons.map((m) => m.x)), miny = Math.min(...mons.map((m) => m.y));
+  const maxx = Math.max(...mons.map((m) => m.x + m.w)), maxy = Math.max(...mons.map((m) => m.y + m.h));
+  const W = L.clientWidth || 300, H = 104;
+  const pad = gap ? 0 : 8;
+  const sc = Math.min((W - 2 * pad - gap * (mons.length - 1)) / (maxx - minx), (H - 2 * pad) / (maxy - miny));
+  const ox = (W - ((maxx - minx) * sc + gap * (mons.length - 1))) / 2;
+  return { minx, miny, maxx, maxy, sc, ox, oy: pad, W };
+}
+
+function drawLayout(L, mons, edit) {
+  if (!mons.length || (edit && drag)) return;
+  if (!L.offsetParent) return; // hidden tab: measure when shown
+  const gap = edit ? 0 : 10;
+  const g = geometry(L, mons, gap);
+  L.style.height = (g.maxy - g.miny) * g.sc + 2 * g.oy + (edit ? 0 : 14) + "px";
+  L.innerHTML = "";
+  const order = mons.slice().sort((a, b) => a.x - b.x);
+  order.forEach((m, k) => {
+    const d = document.createElement("div");
+    const src = m.fixed || m.source || "unknown";
+    d.className = "mon " + src + (m.cursor ? " cursor" : "");
+    d.style.left = g.ox + (m.x - g.minx) * g.sc + (edit ? 0 : k * gap) + "px";
+    d.style.top = g.oy + (m.y - g.miny) * g.sc + "px";
+    d.style.width = Math.max(m.w * g.sc - (edit ? 2 : 0), 10) + "px";
+    d.style.height = Math.max(m.h * g.sc - (edit ? 2 : 0), 10) + "px";
+    const tag = NAMES[src] || t("unknown");
+    d.innerHTML = `${OS[src] || ""}<b>${esc(m.name)}</b><small>${esc(tag)}${m.primary ? " · " + esc(t("main")) : ""}</small>`;
+    if (edit) {
+      d.onpointerdown = (e) => startDrag(e, d, m, mons, g);
+    } else {
+      d.title = t("click_to_switch");
+      d.onclick = () => { if (!m.fixed) send({ cmd: "source", mon: m.index, to: "toggle" }); };
+    }
+    L.appendChild(d);
+  });
+}
+
+function startDrag(e, el, m, mons, g) {
+  e.preventDefault();
+  el.setPointerCapture(e.pointerId);
+  el.classList.add("drag");
+  drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, l: parseFloat(el.style.left), t: parseFloat(el.style.top) };
+  el.onpointermove = (ev) => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    el.style.left = drag.l + ev.clientX - drag.sx + "px";
+    el.style.top = drag.t + ev.clientY - drag.sy + "px";
+  };
+  el.onpointerup = el.onpointercancel = (ev) => {
+    if (!drag) return;
+    const moved = Math.abs(ev.clientX - drag.sx) + Math.abs(ev.clientY - drag.sy) > 3;
+    const nx = (parseFloat(el.style.left) - g.ox) / g.sc + g.minx;
+    const ny = (parseFloat(el.style.top) - g.oy) / g.sc + g.miny;
+    drag = null;
+    el.classList.remove("drag");
+    if (!moved) { sigs.arr = null; render(); return; }
+    const p = snap(m, nx, ny, mons.filter((o) => o.index !== m.index));
+    // show the snapped spot right away; the saved layout follows
+    m.x = p.x; m.y = p.y;
+    sigs.arr = null;
+    drawLayout($("arr"), mons, true);
+    send({ cmd: "mon_move", mon: m.index, x: p.x, y: p.y });
+  };
+}
+
+// Snap a dropped monitor against its neighbours: edges touch, tops/bottoms
+// align when close, and it never overlaps another monitor.
+function snap(m, x, y, others) {
+  if (!others.length) return { x: 0, y: 0 };
+  const tx = m.w * 0.2, ty = m.h * 0.2;
+  let best = null;
+  for (const o of others) {
+    const cands = [
+      { x: o.x - m.w, y }, { x: o.x + o.w, y },      // left / right of it
+      { x, y: o.y - m.h }, { x, y: o.y + o.h },      // above / below it
+    ];
+    for (const c of cands) {
+      const d = Math.hypot(c.x - x, c.y - y);
+      if (!best || d < best.d) best = { x: c.x, y: c.y, d };
+    }
+  }
+  let { x: bx, y: by } = best;
+  for (const o of others) {
+    const side = bx + m.w <= o.x || bx >= o.x + o.w; // horizontally beside o
+    if (side) { for (const v of [o.y, o.y + o.h - m.h, o.y + (o.h - m.h) / 2]) if (Math.abs(by - v) < ty) { by = v; break; } }
+    else { for (const v of [o.x, o.x + o.w - m.w, o.x + (o.w - m.w) / 2]) if (Math.abs(bx - v) < tx) { bx = v; break; } }
+  }
+  const overlaps = (ax, ay) => others.some((o) => ax < o.x + o.w - 1 && ax + m.w > o.x + 1 && ay < o.y + o.h - 1 && ay + m.h > o.y + 1);
+  if (overlaps(bx, by)) return { x: m.x, y: m.y }; // keep the old place
+  return { x: Math.round(bx), y: Math.round(by) };
+}
+
+function inputSelect(m, to) {
+  const cur = to === "win" ? m.win_input : m.mac_input;
+  const vals = (m.inputs || []).slice();
+  if (cur != null && !vals.some((v) => (v & 0xff) === (cur & 0xff))) vals.push(cur);
+  if (!vals.length) {
+    // nothing probed: offer the common MCCS inputs
+    [15, 16, 17, 18, 27].forEach((v) => vals.push(v));
+  }
+  const opts = [`<option value="" ${cur == null ? "selected" : ""} disabled>${esc(t("not_set"))}</option>`]
+    .concat(vals.map((v) => `<option value="${v}" ${cur != null && (cur & 0xff) === (v & 0xff) ? "selected" : ""}>${esc(inputName(v))}</option>`));
+  return `<select data-mon="${m.index}" data-to="${to}">${opts.join("")}</select>`;
+}
+
+function renderMonitors(here, mons) {
+  const ok = here === "win" || S.connected;
+  $("mon_empty").hidden = ok && mons.length > 0;
+  $("mon_main").hidden = !(ok && mons.length > 0);
+  $("mon_empty").textContent = ok ? t("no_monitors") : t("connect_first");
+  if (!ok || !mons.length) return;
+  if (TAB === "monitors") {
+    const arrData = mons.map((m) => [m.index, m.name, m.x, m.y, m.w, m.h, m.source, m.fixed, m.cursor]);
+    rebuild("arr", $("arr"), arrData, () => drawLayout($("arr"), mons, true));
+  }
+  rebuild("computers", $("computers"), [S.win_name, S.peer, S.connected, LANG], () => {
+    $("computers").innerHTML =
+      `<div class="kv"><span>${OS.win} Windows</span><div class="v">${esc(S.win_name || t("this_pc"))}</div></div>` +
+      `<div class="kv"><span>${OS.mac} Mac</span><div class="v">${esc(S.connected ? S.peer : t("not_connected_l"))}</div></div>`;
+    $$("#computers .os").forEach((s) => { s.style.width = "12px"; s.style.height = "12px"; s.style.verticalAlign = "-1px"; });
+  });
+  $("probe").disabled = mons.some((m) => m.probing);
+  $("probe").textContent = mons.some((m) => m.probing) ? t("reading") : t("read_inputs");
+  $("probe").onclick = () => send({ cmd: "probe_inputs" });
+
+  const data = mons.map((m) => [m.index, m.name, m.win_id, m.mac_id, m.win_seen, m.mac_seen, m.win_input, m.mac_input, m.inputs, m.source, m.fixed, m.special]);
+  rebuild("mlist", $("mlist"), data, () => {
+    $("mlist").innerHTML = mons.map((m) => {
+      const src = m.fixed || m.source;
+      const badge = src ? `<span class="badge ${src}">${esc(NAMES[src])}${m.fixed ? " · " + esc(t("always")) : ""}</span>` : "";
+      const rows = [
+        `<div class="kv"><span>${esc(t("win_id"))}</span><div class="v"><code>${esc(m.win_id || "—")}</code><i class="dot ${m.win_seen ? "on" : ""}" title="${esc(m.win_seen ? t("seen") : t("not_seen"))}"></i></div></div>`,
+        `<div class="kv"><span>${esc(t("mac_id"))}</span><div class="v"><code>${esc(m.mac_id || "—")}</code><i class="dot ${m.mac_seen ? "on" : ""}" title="${esc(m.mac_seen ? t("seen") : t("not_seen"))}"></i></div></div>`,
+      ];
+      if (!m.fixed) {
+        rows.push(`<div class="kv"><span>${esc(t("win_input"))}</span><div class="v">${inputSelect(m, "win")}</div></div>`);
+        rows.push(`<div class="kv"><span>${esc(t("mac_input"))}</span><div class="v">${inputSelect(m, "mac")}</div></div>`);
+      }
+      const note = m.special && !m.fixed ? `<div class="hint" style="margin:6px 0 0">${esc(t("special"))} ${esc(t("special_change"))}</div>` : "";
+      const btns = m.fixed ? "" : `<div class="btns"><button class="btn small" data-show="win" data-mon="${m.index}">${esc(t("show_win"))}</button><button class="btn small" data-show="mac" data-mon="${m.index}">${esc(t("show_mac"))}</button></div>`;
+      return `<div class="card"><div class="mhead"><b>${esc(m.name)}</b>${badge}<button class="linkbtn" data-rename="${m.index}">${esc(t("rename"))}</button></div><div class="mlist">${rows.join("")}</div>${note}${btns}</div>`;
+    }).join("");
+    $$("#mlist select").forEach((s) => s.onchange = () => send({ cmd: "mon_input", mon: +s.dataset.mon, to: s.dataset.to, value: +s.value }));
+    $$("#mlist [data-show]").forEach((b) => b.onclick = () => send({ cmd: "source", mon: +b.dataset.mon, to: b.dataset.show }));
+    $$("#mlist [data-rename]").forEach((b) => b.onclick = () => {
+      const head = b.parentElement;
+      const name = head.querySelector("b");
+      const inp = document.createElement("input");
+      inp.type = "text"; inp.value = name.textContent; inp.style.flex = "1";
+      name.replaceWith(inp);
+      inp.focus(); inp.select();
+      const done = (ok) => { if (ok && inp.value.trim() && inp.value.trim() !== name.textContent) send({ cmd: "mon_rename", mon: +b.dataset.rename, name: inp.value.trim() }); sigs.mlist = null; inp.blur(); render(); };
+      inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); };
+      inp.onblur = () => { if (document.body.contains(inp)) done(true); };
+    });
+  });
+}
+
+// What a hotkey does, one line per effect (monitor names come from the
+// person's own config).
+function hkLines(h, mons) {
+  if (h.bind == null) return { lines: [t("invalid")], bad: true };
+  const L = [];
+  for (const m of mons) {
+    const op = (h.sources || {})[m.name];
+    if (op === "win") L.push(t("l_show").replace("{m}", m.name).replace("{c}", "Windows"));
+    else if (op === "mac") L.push(t("l_show").replace("{m}", m.name).replace("{c}", "Mac"));
+    else if (op === "toggle") L.push(t("l_toggle").replace("{m}", m.name));
+  }
+  if (h.control === "win") L.push(t("l_kbm").replace("{c}", "Windows"));
+  else if (h.control === "mac") L.push(t("l_kbm").replace("{c}", "Mac"));
+  else if (h.control === "dynamic" && L.length) L.push(t("l_dyn"));
+  if (h.audio_output === "win") L.push(t("l_audio").replace("{c}", "Windows"));
+  else if (h.audio_output === "mac") L.push(t("l_audio").replace("{c}", t("both")));
+  else if (h.audio_output === "toggle") L.push(t("l_audio_t"));
+  return { lines: L.length ? L : [t("nothing")], bad: false };
+}
+
+function sel(name, value, opts) {
+  return `<select data-k="${esc(name)}">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === value ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+}
+
+function renderHotkeys(here, mons) {
+  const ok = here === "win" || S.connected;
+  $("hk_empty").hidden = ok;
+  $("hk_main").hidden = !ok;
+  $("hk_empty").textContent = t("connect_first");
+  if (!ok) return;
+  const hks = S.hotkeys || [];
+  rebuild("hk", $("hotkeys"), [hks, mons.map((m) => m.name), recording, openHk, S.connected], () => {
+    const HK = $("hotkeys");
+    HK.innerHTML = "";
+    hks.forEach((h) => {
+      const r = document.createElement("div");
+      r.className = "row stack";
+      const rec = recording === h.index;
+      const d = hkLines(h, mons);
+      const open = openHk === h.index;
+      let ed = "";
+      if (open) {
+        const srcOpts = [["keep", t("keep")], ["win", "Windows"], ["mac", "Mac"], ["toggle", t("toggle")]];
+        const rows = mons.filter((m) => !m.fixed).map((m) => `<div class="kv"><span>${esc(m.name)}</span><div class="v">${sel("src:" + m.name, (h.sources || {})[m.name] || "keep", srcOpts)}</div></div>`);
+        rows.push(`<div class="kv"><span>${esc(t("kbm"))}</span><div class="v">${sel("control", h.control || "keep", [["keep", t("keep")], ["dynamic", t("dynamic")], ["win", "Windows"], ["mac", "Mac"]])}</div></div>`);
+        rows.push(`<div class="kv"><span>${esc(t("headset_short"))}</span><div class="v">${sel("audio_output", h.audio_output || "keep", [["keep", t("keep")], ["win", "Windows"], ["mac", t("both")], ["toggle", t("toggle")]])}</div></div>`);
+        ed = `<div class="hked">${rows.join("")}<div class="btns" style="justify-content:flex-end"><button class="btn small danger" data-del>${esc(t("delete"))}</button></div></div>`;
+      }
+      r.innerHTML = `<span class="keys${rec ? " rec" : ""}">${rec ? `<kbd>${esc(t("press_keys"))}</kbd>` : keysHtml(h.keys)}</span><div class="grow"></div><button class="linkbtn" data-run ${(S.connected || here === "win") && h.bind != null ? "" : "disabled"}>${esc(t("run"))}</button><button class="chev${open ? " open" : ""}" data-open>${CHEV}</button><ul class="hk-desc${d.bad ? " bad" : ""}">${d.lines.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>${ed}`;
+      r.querySelector(".keys").onclick = () => { recording = rec ? -1 : h.index; render(); };
+      r.querySelector("[data-run]").onclick = () => send({ cmd: "run", index: h.index });
+      r.querySelector("[data-open]").onclick = () => { openHk = open ? -1 : h.index; render(); };
+      if (open) {
+        $$("select", r).forEach((s) => s.onchange = () => {
+          const sources = {};
+          let control = h.control, audio_output = h.audio_output || "keep";
+          $$("select", r).forEach((x) => {
+            if (x.dataset.k.startsWith("src:")) sources[x.dataset.k.slice(4)] = x.value;
+            else if (x.dataset.k === "control") control = x.value;
+            else if (x.dataset.k === "audio_output") audio_output = x.value;
+          });
+          send({ cmd: "hotkey_edit", index: h.index, sources, control, audio_output });
+        });
+        r.querySelector("[data-del]").onclick = (e) => {
+          const b = e.currentTarget;
+          if (b.dataset.armed) { openHk = -1; send({ cmd: "hotkey_del", index: h.index }); }
+          else { b.dataset.armed = "1"; b.textContent = t("confirm"); }
+        };
+      }
+      HK.appendChild(r);
+    });
+  });
+  $("hkadd").onclick = () => send({ cmd: "hotkey_add" });
+}
+
+function renderSettings(here) {
+  const P = S.prefs || {};
+  seg($("langseg"), P.lang || "", true, (v) => { S.prefs = Object.assign({}, P, { lang: v }); send({ cmd: "ui_pref", lang: v }); render(); });
+  seg($("themeseg"), P.theme || "", true, (v) => { S.prefs = Object.assign({}, P, { theme: v }); send({ cmd: "ui_pref", theme: v }); render(); });
+  $("autotg").classList.toggle("on", !!S.autostart);
+  $("autotg").onclick = () => send({ cmd: "autostart" });
+  $("pinrow").hidden = here !== "win" || S.tray_pinned == null;
+  $("pintg").classList.toggle("on", !!S.tray_pinned);
+  $("pintg").onclick = () => { S.tray_pinned = !S.tray_pinned; send({ cmd: "tray_pin", on: S.tray_pinned }); render(); };
+  $("macinrow").hidden = S.mac_input == null || (here === "mac" && !S.connected);
+  $("macintg").classList.toggle("on", !!S.mac_input);
+  $("macintg").onclick = () => { S.mac_input = !S.mac_input; send({ cmd: "mac_input", on: S.mac_input }); render(); };
+  const PW = S.power || null;
+  $("powerrow").hidden = !PW || (here === "mac" && !S.connected);
+  if (PW) {
+    seg($("powerseg"), PW.mode, true, (v) => { PW.mode = v; send({ cmd: "power", mode: v }); render(); });
+    $("powermin").hidden = PW.mode !== "custom";
+    rebuild("powersel", $("powersel"), [PW.minutes, LANG], () => {
+      const opts = [1, 2, 3, 5, 10, 15, 20, 30, 45, 60];
+      if (!opts.includes(PW.minutes)) opts.push(PW.minutes);
+      $("powersel").innerHTML = opts.sort((a, b) => a - b).map((m) => `<option value="${m}" ${m === PW.minutes ? "selected" : ""}>${m} ${esc(t("min"))}</option>`).join("");
+    });
+    $("powersel").onchange = () => send({ cmd: "power", mode: "custom", minutes: +$("powersel").value });
+  }
+  $("pair_win").hidden = here !== "win";
+  $("pair_mac").hidden = here !== "mac";
+  $("redetect_row").hidden = here !== "win";
+  $("hostline").textContent = t("host_now") + (S.host || "—");
+  $("copykey").onclick = () => { send({ cmd: "copy_key" }); $("copykey").textContent = t("copied"); setTimeout(() => { $("copykey").textContent = t("copy"); }, 1500); };
+  $("redetect").onclick = () => {
+    const b = $("redetect");
+    if (b.dataset.armed) { delete b.dataset.armed; b.textContent = t("redetect_btn"); send({ cmd: "redetect" }); }
+    else { b.dataset.armed = "1"; b.textContent = t("confirm"); }
+  };
+  for (const b of $$("[data-cmd]")) b.onclick = () => send({ cmd: b.dataset.cmd });
+  $$(".manual").forEach((card) => {
+    const inp = card.querySelector(".mhost");
+    if (!inp.value && S.host && document.activeElement !== inp) inp.value = (S.host || "").replace(/:24810$/, "");
+    card.querySelector(".mconnect").onclick = () => send({ cmd: "manual_connect", host: inp.value.trim() });
+    inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") send({ cmd: "manual_connect", host: inp.value.trim() }); };
+    const me = card.querySelector(".merr");
+    me.hidden = !S.manual_error;
+    me.textContent = S.manual_error || "";
+  });
+  $("search2").onclick = () => send({ cmd: "discover" });
+
+  const U = S.update || {};
+  $("upd_ver").textContent = t("version_l") + " " + (S.version || "");
+  $("upd_state").textContent = U.note || (U.available ? `${t("update_ready")}: v${U.available}` : t("up_to_date"));
+  $("upd_check").onclick = () => send({ cmd: "update_check" });
+  seg($("chanseg"), U.beta ? "beta" : "stable", true, (v) => { U.beta = v === "beta"; send({ cmd: "update_beta", beta: U.beta }); render(); });
+  const vers = U.versions || [];
+  rebuild("vers", $("upd_list"), [vers, S.version, LANG], () => {
+    $("upd_list").innerHTML = vers.map((x) => `<option value="${esc(x.v)}" ${x.v === S.version ? "selected" : ""}>v${esc(x.v)}${x.pre ? " · " + esc(t("test_build")) : ""}${x.v === S.version ? " ✓" : ""}</option>`).join("");
+  });
+  $("upd_list").disabled = !vers.length || !!U.busy;
+  $("upd_go").disabled = !vers.length || !!U.busy;
+  $("upd_go").onclick = () => { const v = $("upd_list").value; if (v && v !== S.version) send({ cmd: "update", version: v }); };
+}
+
+function renderPairing() {
+  const P = S.pairing;
+  $("sheet").classList.toggle("show", !!(P && P.code));
+  if (P && P.code) {
+    $("paircode").textContent = P.code.slice(0, 3) + " " + P.code.slice(3);
+    $("pairtitle").textContent = P.title || t("pair_request");
+    $("pairhint").textContent = P.hint || t("pair_same");
+    $("pairyes").hidden = !P.can_accept;
+    $("pairno").textContent = P.can_accept ? t("reject") : t("close");
+  }
+}
+
+// ----------------------------------------------------- hotkey recording --
+const CODE = (c) => {
+  if (/^Key[A-Z]$/.test(c)) return c.slice(3);
+  if (/^Digit\d$/.test(c)) return c.slice(5);
+  if (/^F\d+$/.test(c)) return c;
+  if (/^Numpad\d$/.test(c)) return "Num" + c.slice(6);
+  return { Escape: "Esc", Enter: "Enter", Space: "Space", Tab: "Tab", Backspace: "Backspace", Delete: "Delete", Insert: "Insert",
+    Home: "Home", End: "End", PageUp: "PageUp", PageDown: "PageDown", Pause: "Pause", ScrollLock: "ScrollLock",
+    PrintScreen: "PrintScreen", ArrowLeft: "Left", ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down" }[c];
+};
+function finish(trigger, e) {
+  const mods = [];
+  if (e.ctrlKey) mods.push("Ctrl");
+  if (e.altKey) mods.push("Alt");
+  if (e.shiftKey) mods.push("Shift");
+  if (e.metaKey) mods.push("Win");
+  send({ cmd: "hotkey_set", index: recording, keys: [...mods, trigger].join("+") });
+  recording = -1;
+  render();
+}
+window.addEventListener("keydown", (e) => {
+  if (recording < 0) { if (e.key === "Escape" && !/^(INPUT|SELECT)$/.test((document.activeElement || {}).tagName)) send({ cmd: "close" }); return; }
+  e.preventDefault();
+  if (e.code === "Escape" && !e.ctrlKey && !e.altKey) { recording = -1; render(); return; }
+  const k = CODE(e.code);
+  if (k) finish(k, e);
+});
+window.addEventListener("mousedown", (e) => {
+  if (recording < 0) return;
+  const b = { 1: "MButton", 3: "XButton1", 4: "XButton2" }[e.button];
+  if (b && !(b === "MButton" && !(e.ctrlKey || e.altKey || e.shiftKey))) { e.preventDefault(); finish(b, e); }
+});
+
+for (const b of $$("#tabs button")) b.onclick = () => { TAB = b.dataset.tab; recording = -1; sigs.arr = null; $("scroll").scrollTop = 0; render(); };
+$("quit").onclick = () => send({ cmd: "quit" });
+$("pairyes").onclick = () => send({ cmd: "pair", accept: true });
+$("pairno").onclick = () => send({ cmd: "pair", accept: false });
+$("search").onclick = () => send({ cmd: "discover" });
+
+// ---------------------------------------------------------- sound test --
+const TEST = { open: false, tab: "in", monitor: false, timer: null };
+function testRenew() { send({ cmd: "audio_test", on: true, monitor: TEST.monitor }); }
+function testOpen(on) {
+  TEST.open = on;
+  clearInterval(TEST.timer);
+  TEST.timer = null;
+  if (on) { testRenew(); TEST.timer = setInterval(testRenew, 2000); }
+  else { TEST.monitor = false; send({ cmd: "audio_test", on: false }); }
+  render();
+}
+function meter(el, v) {
+  if (el.children.length !== 15) el.innerHTML = "<i></i>".repeat(15);
+  const n = v == null ? 0 : Math.max(v > 0 ? 1 : 0, Math.round(Math.min(100, v * 1.6) / 100 * 15));
+  [...el.children].forEach((c, i) => { c.classList.toggle("lit", i < n); c.classList.toggle("hot", i >= 12); });
+}
+function devRows(here) {
+  const A = S.audio || {};
+  if (here === "mac") {
+    const M = S.mac_audio || {};
+    const list = (TEST.tab === "in" ? M.inputs : M.outputs) || [];
+    return list.map((d) => ({ key: d.id, name: d.name, type: d.kind && d.kind !== "other" ? t("k_" + d.kind) : "", on: d.default }));
+  }
+  const L = (TEST.tab === "in" ? A.win_inputs : A.win_outputs) || {};
+  const cur = (TEST.tab === "in" ? A.win_input : A.win_output) || "";
+  const rows = [{ key: "", name: t("t_default") + (L.default ? " (" + L.default + ")" : ""), type: "", on: !cur }];
+  for (const n of L.list || []) rows.push({ key: n, name: n, type: n === L.default ? t("t_default") : "", on: !!cur && n.toLowerCase().includes(cur.toLowerCase()) });
+  return rows;
+}
+function renderTest(here) {
+  $("testclosed").hidden = TEST.open;
+  $("testopen").hidden = !TEST.open;
+  $("testsub").textContent = t(here === "mac" ? "test_sub_mac" : "test_sub_win");
+  $("teststart").onclick = () => testOpen(true);
+  $("teststop").onclick = () => testOpen(false);
+  if (!TEST.open) return;
+  seg($("testseg"), TEST.tab, true, (v) => { TEST.tab = v; render(); });
+  $("testin").hidden = TEST.tab !== "in";
+  $("testout").hidden = TEST.tab !== "out";
+  const rows = devRows(here);
+  rebuild("devlist", $("devlist"), [rows, TEST.tab], () => {
+    $("devlist").innerHTML = rows.map((r, i) => `<div class="dev ${r.on ? "on" : ""}" data-i="${i}"><span>${esc(r.name)}</span><span>${esc(r.type)}</span></div>`).join("");
+    for (const el of $("devlist").children) el.onclick = () => {
+      const r = rows[+el.dataset.i];
+      if (here === "mac") send({ cmd: "mac_default_dev", id: r.key, input: TEST.tab === "in" });
+      else send({ cmd: TEST.tab === "in" ? "audio_input" : "audio_output", name: r.key });
+    };
+  });
+  // One meter only (the selected input).  Details stay in the diagnostics.
+  $("k_recv").hidden = true;
+  $("k_send").hidden = true;
+  $("k_apps").hidden = true;
+  $("r_monitor").hidden = false;
+  $("r_record").hidden = true;
+  $("hear").classList.toggle("on", TEST.monitor);
+  $("hear").onclick = () => { TEST.monitor = !TEST.monitor; testRenew(); render(); };
+  $("recbtn").onclick = () => send({ cmd: "audio_record" });
+  $("tonesub").textContent = t(here === "mac" ? "t_tone_sub_mac" : "t_tone_sub_win");
+  $("tonebtn").onclick = () => send({ cmd: "audio_tone" });
+}
+function onLevel(L) {
+  if (!TEST.open) return;
+  meter($("m_in"), L.input);
+  if ("recv" in L) meter($("m_recv"), L.recv);
+  // Only speak up when something is wrong.
+  if ("sending" in L) {
+    const bad = L.sending && !L.mac_heard;
+    $("sendinfo").hidden = !bad;
+    $("sendinfo").textContent = bad ? t("send_nomac") : "";
+    $("sendinfo").style.color = "var(--orange)";
+  }
+  if ("bridge" in L) {
+    const ai = $("appsinfo");
+    ai.hidden = L.bridge;
+    ai.textContent = L.bridge ? "" : t("apps_nodrv");
+    ai.style.color = "var(--orange)";
+  }
+  if ("rec" in L) {
+    $("recbtn").disabled = L.rec !== 0;
+    $("recbtn").textContent = t(["t_rec_btn", "t_recording", "t_playing"][L.rec] || "t_rec_btn");
+  }
+  $("testerr").hidden = !L.error;
+  $("testerr").textContent = L.error || "";
+}
+
+window.monkvm = { update(s) { S = s; render(); }, level(l) { onLevel(l); } };
+window.addEventListener("resize", () => { for (const k in sigs) delete sigs[k]; render(); });
+applyPrefs();
+send({ cmd: "ready" });
+</script>
+</body>
+</html>

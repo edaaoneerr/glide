@@ -3,8 +3,10 @@
 //! Cursor visibility: events are posted at the HID level from an event source
 //! in the HID system state, exactly like a physical mouse, and on entry the
 //! cursor is warped *and* a real mouse-moved event is posted.  macOS therefore
-//! draws the cursor immediately; we never hide it and never depend on a user
-//! setting.  Local-event suppression after warps is disabled (interval 0), so
+//! draws the cursor immediately and we never depend on a user setting.
+//! The cursor is hidden only while Windows has control and the Mac has no
+//! display showing Windows to park it on (the monitor dropped off the Mac
+//! when its input switched): otherwise half of it stayed at the edge.  Local-event suppression after warps is disabled (interval 0), so
 //! there is no 250 ms freeze after a jump.
 
 use crate::ffi::*;
@@ -14,6 +16,90 @@ use monkvm_core::layout::{Dir, OsDisplay, Rect};
 use monkvm_core::proto::AgentMsg;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
+
+static CURSOR_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Hide the Mac cursor although monkvm is a background app (the same
+/// private CoreGraphics connection property other KVMs use).
+pub fn hide_cursor() {
+    use std::sync::atomic::Ordering;
+    if CURSOR_HIDDEN.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // AppKit/CoreGraphics cursor calls only take effect reliably on the
+    // main thread (this used to run on the network thread).
+    on_main(Box::new(|| unsafe {
+        extern "C" {
+            fn dlsym(handle: *mut std::ffi::c_void, name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+        }
+        let rtld_default = -2isize as *mut std::ffi::c_void;
+        let conn = dlsym(rtld_default, c"_CGSDefaultConnection".as_ptr());
+        let setp = dlsym(rtld_default, c"CGSSetConnectionProperty".as_ptr());
+        if !conn.is_null() && !setp.is_null() {
+            let conn: unsafe extern "C" fn() -> i32 = std::mem::transmute(conn);
+            let setp: unsafe extern "C" fn(i32, i32, Id, Id) -> i32 = std::mem::transmute(setp);
+            let c = conn();
+            let yes = msg!(Id; class("NSNumber"), "numberWithBool:", true => bool);
+            setp(c, c, nsstring("SetsCursorInBackground"), yes);
+        }
+        CGDisplayHideCursor(CGMainDisplayID());
+        monkvm_core::info!("Mac cursor hidden");
+    }));
+}
+
+/// Windows has control and the Mac cursor was put away (parked or hidden);
+/// cleared when the Mac's own mouse moves it.
+/// THE half cursor (measured on real hardware: "parked" but at the ASUS
+/// edge): mouse events we posted just before leaving carry the old edge
+/// position and are applied by macOS after our warp, moving the cursor back.
+/// For half a second after parking, put it back whenever it is not there.
+fn guard_park(x: f64, y: f64) {
+    static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let gen = GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    std::thread::spawn(move || {
+        let mut fixed = 0;
+        for _ in 0..24 {
+            std::thread::sleep(Duration::from_millis(25));
+            if GEN.load(std::sync::atomic::Ordering::Relaxed) != gen || !PARKED.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let p = now_pos();
+            if (p.x - x).abs() > 1.0 || (p.y - y).abs() > 1.0 {
+                unsafe { CGWarpMouseCursorPosition(CGPoint { x, y }) };
+                fixed += 1;
+            }
+        }
+        if fixed > 0 {
+            monkvm_core::info!("park: cursor pulled back {fixed}x after leaving, re-parked at ({x},{y})");
+        }
+    });
+}
+
+pub fn diag_state() -> String {
+    use std::sync::atomic::Ordering;
+    format!("cursor hidden by monkvm {}  parked {}", CURSOR_HIDDEN.load(Ordering::Relaxed), PARKED.load(Ordering::Relaxed))
+}
+
+pub static PARKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PARKED_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+/// Parked for more than 300 ms (events we posted just before can still pass
+/// the confine tap; they must not count as the Mac's own mouse).
+pub fn parked_a_while() -> bool {
+    PARKED.load(std::sync::atomic::Ordering::Relaxed)
+        && PARKED_AT.try_lock().ok().and_then(|t| *t).map_or(false, |t| t.elapsed() > Duration::from_millis(300))
+}
+
+/// Show it again (control comes back, or the Mac's own mouse moved).
+pub fn show_cursor() {
+    use std::sync::atomic::Ordering;
+    if CURSOR_HIDDEN.swap(false, Ordering::AcqRel) {
+        on_main(Box::new(|| unsafe {
+            CGDisplayShowCursor(CGMainDisplayID());
+        }));
+    }
+}
+
 
 pub struct Injector {
     src: CGEventSourceRef,
@@ -127,6 +213,8 @@ impl Injector {
         if e.is_null() {
             return;
         }
+        // Our own events must not count as the Mac's own mouse (reverse.rs).
+        CGEventSetIntegerValueField(e, kCGEventSourceUserData, crate::reverse::MAGIC);
         CGEventPost(kCGHIDEventTap, e);
         CFRelease(e as _);
     }
@@ -135,6 +223,7 @@ impl Injector {
 
     pub fn enter(&mut self, x: f64, y: f64) {
         self.active = true;
+        PARKED.store(false, std::sync::atomic::Ordering::Relaxed);
         self.mods.clear();
         self.keys.clear();
         self.buttons = 0;
@@ -143,8 +232,8 @@ impl Injector {
         unsafe {
             CGAssociateMouseAndMouseCursorPosition(1);
             CGWarpMouseCursorPosition(self.pos);
-            CGDisplayShowCursor(CGMainDisplayID());
         }
+        show_cursor();
         // A real move event makes macOS draw the cursor right now.
         self.post_move(0.0, 0.0);
         self.note_display();
@@ -153,10 +242,31 @@ impl Injector {
     pub fn leave(&mut self) {
         self.release_all();
         self.active = false;
+        PARKED.store(true, std::sync::atomic::Ordering::Relaxed);
+        *PARKED_AT.lock().unwrap() = Some(Instant::now());
+        self.put_away();
+    }
+
+    /// After a layout change while Windows has control: macOS moves a
+    /// cursor whose display disappeared to the edge of the nearest remaining
+    /// one (the half cursor at the ASUS edge).  Put it away again.
+    pub fn repark(&mut self) {
+        if self.active || !PARKED.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        self.put_away();
+    }
+
+    fn put_away(&mut self) {
         if let Some((x, y)) = self.park {
             // Hide the Mac cursor on a monitor that shows Windows.
             unsafe { CGWarpMouseCursorPosition(CGPoint { x, y }) };
             self.pos = CGPoint { x, y };
+            guard_park(x, y);
+        } else if !self.vis_rects().is_empty() {
+            // Nowhere to park (that monitor left the Mac when its input
+            // switched): hide the cursor instead of leaving it at the edge.
+            hide_cursor();
         }
     }
 
@@ -418,6 +528,7 @@ impl Injector {
             if !ev.is_null() {
                 let cg = msg!(CGEventRef; ev, "CGEvent");
                 if !cg.is_null() {
+                    CGEventSetIntegerValueField(cg, kCGEventSourceUserData, crate::reverse::MAGIC);
                     CGEventPost(kCGHIDEventTap, cg);
                 }
             }
@@ -450,6 +561,14 @@ impl Injector {
             return Vec::new();
         }
         self.displays.iter().filter(|d| !self.visible.contains(&d.key)).map(|d| d.rect).collect()
+    }
+
+    /// (key, rect, shows the Mac) of every Mac display.
+    pub fn display_list(&self) -> Vec<(String, Rect, bool)> {
+        self.displays
+            .iter()
+            .map(|d| (d.key.clone(), d.rect, self.visible.is_empty() || self.visible.contains(&d.key)))
+            .collect()
     }
 
     pub fn visible_rects(&self) -> Vec<Rect> {

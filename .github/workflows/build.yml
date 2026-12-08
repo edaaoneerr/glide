@@ -5,6 +5,23 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish this build as a GitHub release (Windows in-app updates pick it up)"
+        type: boolean
+        default: false
+      channel:
+        description: "beta = pre-release, only offered to installs on the Beta channel (replaces the previous test build); stable = offered to everyone"
+        type: choice
+        options: [beta, stable]
+        default: beta
+
+# Versions: a tag vX.Y.Z builds X.Y.Z.  Other builds are <VERSION_BASE>.<run
+# number> (repository variable VERSION_BASE, default 0.1).  Only tags and a
+# manual run with "release" checked publish a release: pushes to main do not,
+# so merging never updates anyone's installed copy by itself.
+env:
+  MONKVM_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('{0}.{1}', vars.VERSION_BASE || '0.1', github.run_number) }}
 
 jobs:
   core-tests:
@@ -42,7 +59,7 @@ jobs:
       - run: |
           cargo build --release -p monkvm-mac --target aarch64-apple-darwin
           cargo build --release -p monkvm-mac --target x86_64-apple-darwin
-      - name: Universal .app bundle (ad-hoc signed)
+      - name: Universal .app bundle
         run: |
           APP=dist/monkvm.app
           mkdir -p $APP/Contents/MacOS
@@ -50,7 +67,76 @@ jobs:
           lipo -create -output $APP/Contents/MacOS/monkvm-mac \
             target/aarch64-apple-darwin/release/monkvm-mac \
             target/x86_64-apple-darwin/release/monkvm-mac
-          codesign --force --deep --sign - $APP
+      - name: Virtual microphone driver (libASPL, MIT)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v3.1.2 https://github.com/gavv/libASPL.git $RUNNER_TEMP/libASPL
+          cmake -S packaging/macos/mic-driver -B $RUNNER_TEMP/mic-build \
+            -DLIBASPL_SOURCE_DIR=$RUNNER_TEMP/libASPL \
+            "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build $RUNNER_TEMP/mic-build --config Release -j 4
+          DRV=$(find $RUNNER_TEMP/mic-build -maxdepth 3 -name monkvmMic.driver -type d | head -1)
+          test -n "$DRV"
+          mkdir -p dist/monkvm.app/Contents/Resources/licenses
+          cp -R "$DRV" dist/monkvm.app/Contents/Resources/
+          cp $RUNNER_TEMP/libASPL/LICENSE dist/monkvm.app/Contents/Resources/licenses/libASPL-LICENSE.txt
+          codesign --force --sign - --identifier com.monkvm.mic dist/monkvm.app/Contents/Resources/monkvmMic.driver
+          lipo -info dist/monkvm.app/Contents/Resources/monkvmMic.driver/Contents/MacOS/monkvmMic
+      - name: Sign (Developer ID + notarize when secrets exist, else ad-hoc)
+        env:
+          CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          CERT_PW: ${{ secrets.MACOS_CERT_PASSWORD }}
+          NOTARY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          APP=dist/monkvm.app
+          if [ -z "${CERT_P12:-}" ]; then
+            echo "No signing secrets: ad-hoc signature"
+            codesign --force --sign - --identifier com.monkvm.agent -r='designated => identifier "com.monkvm.agent"' $APP
+          else
+            KC=$RUNNER_TEMP/sign.keychain-db
+            KCPW=$(uuidgen)
+            echo "Decoding certificate"
+            echo "$CERT_P12" | tr -d ' \r\n' | base64 --decode > $RUNNER_TEMP/cert.p12
+            ls -l $RUNNER_TEMP/cert.p12
+            security create-keychain -p "$KCPW" $KC
+            security set-keychain-settings -lut 3600 $KC
+            security unlock-keychain -p "$KCPW" $KC
+            echo "Importing certificate"
+            security import $RUNNER_TEMP/cert.p12 -k $KC -P "$CERT_PW" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$KCPW" $KC >/dev/null
+            security list-keychains -d user -s $KC $(security list-keychains -d user | tr -d '"')
+            echo "Imported identities:"
+            security find-identity -v -p codesigning $KC || true
+            ID=$(security find-identity -v -p codesigning $KC | grep "Developer ID Application" | head -1 | awk '{print $2}' || true)
+            if [ -z "$ID" ]; then
+              echo "::warning::No valid 'Developer ID Application' identity in MACOS_CERT_P12 (export the certificate together with its private key). Falling back to ad-hoc signing."
+              codesign --force --sign - --identifier com.monkvm.agent -r='designated => identifier "com.monkvm.agent"' $APP
+              cd dist && ditto -c -k --keepParent monkvm.app monkvm-mac.zip
+              exit 0
+            fi
+            DRV=$APP/Contents/Resources/monkvmMic.driver
+            if [ -d "$DRV" ]; then
+              codesign --force --options runtime --timestamp --sign "$ID" --identifier com.monkvm.mic "$DRV"
+            fi
+            codesign --force --options runtime --timestamp \
+              --entitlements packaging/macos/entitlements.plist --sign "$ID" $APP
+            codesign --verify --strict --verbose=2 $APP
+            if [ -n "${NOTARY_P8:-}" ] && { [ -z "${NOTARY_KEY_ID:-}" ] || [ -z "${NOTARY_ISSUER:-}" ]; }; then
+              echo "::warning::NOTARY_KEY_ID or NOTARY_ISSUER_ID is empty: signed but not notarized"
+            elif [ -n "${NOTARY_P8:-}" ]; then
+              echo "$NOTARY_P8" | tr -d ' \r\n' | base64 --decode > $RUNNER_TEMP/key.p8
+              ditto -c -k --keepParent $APP $RUNNER_TEMP/notarize.zip
+              xcrun notarytool submit $RUNNER_TEMP/notarize.zip --wait \
+                --key $RUNNER_TEMP/key.p8 --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
+              xcrun stapler staple $APP
+              spctl --assess --type execute --verbose $APP
+            fi
+          fi
           cd dist && ditto -c -k --keepParent monkvm.app monkvm-mac.zip
       - uses: actions/upload-artifact@v4
         with:
@@ -58,7 +144,7 @@ jobs:
           path: dist/monkvm-mac.zip
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release)
     needs: [core-tests, windows, macos]
     runs-on: ubuntu-latest
     permissions:
@@ -67,9 +153,34 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
-      - uses: softprops/action-gh-release@v2
+      - uses: actions/checkout@v4
         with:
-          prerelease: true
-          files: |
-            dist/monkvm-windows/monkvm.exe
-            dist/monkvm-macos/monkvm-mac.zip
+          path: src
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${MONKVM_VERSION#v}"
+          NOTES="src/packaging/release-notes.md"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            # The tag already exists: attach the binaries to it.
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "monkvm $V" --notes-file "$NOTES" --generate-notes \
+              dist/monkvm-windows/monkvm.exe dist/monkvm-macos/monkvm-mac.zip
+          else
+            PRE=""; KIND="Stable build"
+            if [ "${{ inputs.channel }}" != "stable" ]; then PRE="--prerelease"; KIND="Test build (Beta channel)"; fi
+            gh release create "v$V" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" $PRE \
+              --title "monkvm $V" --notes "$KIND ${{ github.run_number }} from ${{ github.ref_name }} @ ${GITHUB_SHA::7}" \
+              dist/monkvm-windows/monkvm.exe dist/monkvm-macos/monkvm-mac.zip
+            # Only one test build at a time: drop the older pre-releases (and
+            # their tags).  Stable releases are never touched.
+            if [ -n "$PRE" ]; then
+              gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                --jq ".[] | select(.prerelease and .tag_name != \"v$V\") | .tag_name" |
+              while read -r T; do
+                echo "removing old test build $T"
+                gh release delete "$T" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+              done
+            fi
+          fi

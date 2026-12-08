@@ -16,6 +16,20 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Windows privacy blocks microphone access for desktop apps (then monkvm
+/// captures only silence).  Checks the user and machine switches.
+pub fn mic_blocked() -> bool {
+    const K: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
+    let deny = |root: HKEY, path: &str| unsafe {
+        let mut buf = [0u16; 16];
+        let mut size = (buf.len() * 2) as u32;
+        RegGetValueW(root, wide(path).as_ptr(), wide("Value").as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as _, &mut size) == 0
+            && String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1)]).eq_ignore_ascii_case("Deny")
+    };
+    let np = format!("{K}\\NonPackaged");
+    deny(HKEY_LOCAL_MACHINE, K) || deny(HKEY_CURRENT_USER, K) || deny(HKEY_CURRENT_USER, &np)
+}
+
 pub fn enabled() -> bool {
     unsafe {
         let mut size = 0u32;
@@ -24,9 +38,13 @@ pub fn enabled() -> bool {
 }
 
 pub fn set(on: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    set_path(on, &exe)
+}
+
+pub fn set_path(on: bool, exe: &std::path::Path) -> Result<(), String> {
     unsafe {
         if on {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let v = wide(&format!("\"{}\"", exe.display()));
             let r = RegSetKeyValueW(HKEY_CURRENT_USER, wide(RUN).as_ptr(), wide(NAME).as_ptr(), REG_SZ, v.as_ptr() as _, (v.len() * 2) as u32);
             if r != 0 {
@@ -62,5 +80,80 @@ pub fn uninstall_task() -> Result<(), String> {
         Ok(())
     } else {
         Err("schtasks /Delete failed".into())
+    }
+}
+
+// ------------------------------------------------- tray icon on the taskbar --
+//
+// Windows 11 keeps per-icon settings under HKCU\Control Panel\
+// NotifyIconSettings\<id> (ExecutablePath, IsPromoted).  IsPromoted = 1 shows
+// the icon next to the clock instead of in the overflow ("^") menu.  The key
+// appears once the icon has been shown; Windows 10 has no such key.
+
+const NOTIFY: &str = r"Control Panel\NotifyIconSettings";
+
+unsafe fn our_icon_keys() -> Vec<String> {
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let name = std::path::Path::new(&exe).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let mut root: HKEY = null_mut();
+    if RegOpenKeyExW(HKEY_CURRENT_USER, wide(NOTIFY).as_ptr(), 0, KEY_READ, &mut root) != 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut i = 0u32;
+    loop {
+        let mut buf = [0u16; 128];
+        let mut len = buf.len() as u32;
+        if RegEnumKeyExW(root, i, buf.as_mut_ptr(), &mut len, null_mut(), null_mut(), null_mut(), null_mut()) != 0 {
+            break;
+        }
+        i += 1;
+        let sub = String::from_utf16_lossy(&buf[..len as usize]);
+        let mut val = [0u16; 1024];
+        let mut size = (val.len() * 2) as u32;
+        let path = format!(r"{NOTIFY}\{sub}");
+        if RegGetValueW(HKEY_CURRENT_USER, wide(&path).as_ptr(), wide("ExecutablePath").as_ptr(), RRF_RT_REG_SZ, null_mut(), val.as_mut_ptr() as _, &mut size) == 0 {
+            let p = String::from_utf16_lossy(&val[..(size as usize / 2).saturating_sub(1)]).to_lowercase();
+            // Exact path, or (known-folder prefixed paths) the same file name
+            // in a monkvm folder.
+            if p == exe || (p.ends_with(&format!(r"\{name}")) && p.contains("monkvm")) {
+                out.push(path);
+            }
+        }
+    }
+    RegCloseKey(root);
+    out
+}
+
+/// None = Windows has no setting for it (Windows 10, or not shown yet).
+pub fn tray_pinned() -> Option<bool> {
+    unsafe {
+        let keys = our_icon_keys();
+        if keys.is_empty() {
+            return None;
+        }
+        Some(keys.iter().any(|k| {
+            let mut v = 0u32;
+            let mut size = 4u32;
+            RegGetValueW(HKEY_CURRENT_USER, wide(k).as_ptr(), wide("IsPromoted").as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut v as *mut _ as _, &mut size) == 0
+                && v == 1
+        }))
+    }
+}
+
+pub fn set_tray_pinned(on: bool) -> Result<(), String> {
+    unsafe {
+        let keys = our_icon_keys();
+        if keys.is_empty() {
+            return Err("Windows has no taskbar setting for this icon (Windows 10?)".into());
+        }
+        let v: u32 = on as u32;
+        for k in keys {
+            let r = RegSetKeyValueW(HKEY_CURRENT_USER, wide(&k).as_ptr(), wide("IsPromoted").as_ptr(), REG_DWORD, &v as *const _ as _, 4);
+            if r != 0 {
+                return Err(format!("RegSetKeyValue {r}"));
+            }
+        }
+        Ok(())
     }
 }

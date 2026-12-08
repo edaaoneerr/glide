@@ -10,7 +10,7 @@ use monkvm_core::proto::{AgentMsg, HostMsg};
 use monkvm_core::{error, info, warn};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
@@ -56,11 +56,15 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 send_hotkeys(&shared);
                 shared.input(InputCmd::Refresh);
                 shared.set_error(None);
+                crate::audio::new_session();
+                crate::audio::apply(&shared);
             }
             Some(Event::Disconnected { reason }) => {
                 warn!("Mac disconnected: {reason}");
                 *shared.peer.lock().unwrap() = None;
                 shared.world.lock().unwrap().mac_connected = false;
+                crate::audio::stop();
+                MAC_PANEL.store(false, Ordering::Relaxed);
                 // Safety: keyboard and mouse always come back to Windows.
                 if shared.control() == Computer::Mac {
                     shared.input(InputCmd::GoLocal { point: None });
@@ -88,6 +92,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 own_switch_at = Instant::now() - Duration::from_secs(60);
             }
             Some(Event::ReloadConfig) => crate::reload_config(&shared),
+            Some(Event::LocalClipboardRich(d)) => send_clip_rich(&shared, d),
             Some(Event::LocalClipboard(text)) => {
                 if shared.clipboard_echo.lock().unwrap().as_deref() != Some(text.as_str()) {
                     shared.send(HostMsg::Clipboard { text });
@@ -110,9 +115,39 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
             detect_sources(&shared, false);
         }
 
+        // Diagnostics on request (support/testing): creating diag.request in
+        // the config folder writes diag.txt here and diag-mac.txt from the Mac.
+        let st = shared.dir.join("selftest.request");
+        if st.exists() {
+            let _ = std::fs::remove_file(&st);
+            let sh = shared.clone();
+            std::thread::spawn(move || selftest_cursor(&sh));
+        }
+        // Microphone self-test: Windows sends a 440 Hz tone as the microphone
+        // for 4 s; the Mac reads its virtual microphone meanwhile (diag-mac.txt).
+        let mt = shared.dir.join("mictest.request");
+        if mt.exists() {
+            let _ = std::fs::remove_file(&mt);
+            crate::audio::MIC_TONE.store((4 * monkvm_core::audio::RATE / monkvm_core::audio::FRAMES as u32) as u32, Ordering::Relaxed);
+            let sh = shared.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1000));
+                sh.send(HostMsg::DiagRequest);
+            });
+            info!("microphone self-test: tone for 4 s");
+        }
+        let req = shared.dir.join("diag.request");
+        if req.exists() {
+            let _ = std::fs::remove_file(&req);
+            crate::diag::write_report(&shared);
+            shared.send(HostMsg::DiagRequest);
+            info!("diagnostics requested");
+        }
+
         // Heartbeat
         if shared.connected() {
             if ping_sent.map_or(true, |(_, t)| t.elapsed() >= hb) {
+                push_mac_state(&shared); // only while the Mac panel is open
                 ping_seq = ping_seq.wrapping_add(1);
                 shared.send(HostMsg::Ping { seq: ping_seq });
                 ping_sent = Some((ping_seq, Instant::now()));
@@ -161,6 +196,51 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
                 _ => {}
             }
         }
+        // Handled on the input thread (see net_host).
+        AgentMsg::LocalEdge { .. } | AgentMsg::RMove { .. } | AgentMsg::RButton { .. } | AgentMsg::RWheel { .. } | AgentMsg::RKey { .. } => {}
+        AgentMsg::AudioState { ok, text } => {
+            if ok {
+                info!("Mac audio: {text}");
+                *shared.audio_note.lock().unwrap() = None;
+            } else {
+                warn!("Mac audio: {text}");
+                *shared.audio_note.lock().unwrap() = Some(text);
+            }
+            shared.tray_refresh();
+        }
+        AgentMsg::UiCommand { json } => {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) else { return };
+            match v["cmd"].as_str() {
+                Some("ready") => {
+                    MAC_PANEL.store(true, Ordering::Relaxed);
+                    crate::audio::list_inputs_async(&shared);
+                }
+                Some("closed") => {
+                    MAC_PANEL.store(false, Ordering::Relaxed);
+                    return;
+                }
+                _ => ui_command(shared, &v, true),
+            }
+            push_mac_state(shared);
+        }
+        AgentMsg::AudioToggle { output } => {
+            use monkvm_core::layout::SourceOp;
+            if output {
+                crate::audio::set_route(shared, SourceOp::Toggle, SourceOp::Keep);
+            } else {
+                crate::audio::set_route(shared, SourceOp::Keep, SourceOp::Toggle);
+            }
+        }
+        AgentMsg::ClipChunk { id, last, data } => {
+            static ASM: Mutex<Option<monkvm_core::clip::Assembler>> = Mutex::new(None);
+            let done = ASM.lock().unwrap().get_or_insert_with(Default::default).push(id, last, &data);
+            if let Some(d) = done {
+                if let Some(t) = &d.text {
+                    *shared.clipboard_echo.lock().unwrap() = Some(t.clone());
+                }
+                crate::tray::set_clipboard_rich(&d);
+            }
+        }
         AgentMsg::Clipboard { text } => {
             *shared.clipboard_echo.lock().unwrap() = Some(text.clone());
             crate::tray::set_clipboard(&text);
@@ -188,6 +268,36 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
             shared.set_error(Some(format!("Mac izni eksik: {what}")));
         }
     }
+}
+
+/// Send an image clipboard to the Mac in paced chunks on a helper thread,
+/// so mouse/keyboard messages are never queued behind a large picture.
+fn send_clip_rich(shared: &Arc<Shared>, d: monkvm_core::clip::ClipData) {
+    use std::sync::atomic::AtomicU32;
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    if !shared.connected() {
+        return;
+    }
+    let size = d.size();
+    let Some(parts) = monkvm_core::clip::split(&d) else {
+        warn!("clipboard image too large ({size} bytes), not sent");
+        return;
+    };
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let sh = shared.clone();
+    let _ = std::thread::Builder::new().name("clip-send".into()).spawn(move || {
+        let t0 = Instant::now();
+        let n = parts.len();
+        for (last, data) in parts {
+            if !sh.send(HostMsg::ClipChunk { id, last, data }) {
+                return;
+            }
+            if !last {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        info!("clipboard image sent ({size} bytes, {n} chunks, {} ms)", t0.elapsed().as_millis());
+    });
 }
 
 /// Store monitor ids learned from per-input EDID variants in config.toml.
@@ -296,6 +406,7 @@ pub fn execute(shared: &Arc<Shared>, a: &Action) {
     if !changed.is_empty() {
         crate::save_state(shared);
         switch_monitors(shared, changed);
+        crate::arrange::after_switch(shared);
     }
     // 2. Tell the Mac which of its displays are visible now.
     send_visible(shared);
@@ -319,6 +430,9 @@ pub fn execute(shared: &Arc<Shared>, a: &Action) {
         (_, Computer::Win) => {
             shared.input(InputCmd::GoLocal { point: placement.point.map(|p| (p.1 as i32, p.2 as i32)) });
         }
+    }
+    if a.audio_output != monkvm_core::layout::SourceOp::Keep || a.audio_mic != monkvm_core::layout::SourceOp::Keep {
+        crate::audio::set_route(shared, a.audio_output, a.audio_mic);
     }
     info!("action {} dispatched in {} us", a.label, t0.elapsed().as_micros());
     shared.tray_refresh();
@@ -352,6 +466,18 @@ fn switch_monitors(shared: &Arc<Shared>, changed: Vec<(usize, Computer)>) {
                 Err(e) => {
                     error!("{} -> {} failed: {e}", mon.name, to.name());
                     sh.set_error(Some(format!("{} geçişi başarısız", mon.name)));
+                    // The monitor did not switch: keep the model (and the saved
+                    // state) on what it really shows, or Windows would lose it.
+                    {
+                        let mut w = sh.world.lock().unwrap();
+                        if w.sources[mi] == Some(to) {
+                            w.sources[mi] = Some(to.other());
+                        }
+                    }
+                    crate::save_state(&sh);
+                    send_visible(&sh);
+                    sh.input(InputCmd::Refresh);
+                    sh.tray_refresh();
                 }
             }
         }));
@@ -401,11 +527,480 @@ pub fn detect_sources(shared: &Arc<Shared>, verbose: bool) {
             (0..w.monitors.len()).any(|i| w.mon_visible_on(shared.control(), i))
         };
         if !still {
-            execute(shared, &Action { label: "auto".into(), sources: vec![], control: monkvm_core::layout::ControlSpec::Dynamic });
+            execute(shared, &Action { label: "auto".into(), sources: vec![], control: monkvm_core::layout::ControlSpec::Dynamic, audio_output: monkvm_core::layout::SourceOp::Keep, audio_mic: monkvm_core::layout::SourceOp::Keep });
         } else if p.point.is_some() && shared.control() == Computer::Win {
             shared.input(InputCmd::GoLocal { point: p.point.map(|p| (p.1 as i32, p.2 as i32)) });
         }
         shared.input(InputCmd::Refresh);
         shared.tray_refresh();
     }
+}
+
+// ------------------------------------------------------------- panel UI --
+
+fn cname(c: Computer) -> &'static str {
+    if c == Computer::Mac {
+        "mac"
+    } else {
+        "win"
+    }
+}
+
+/// Everything the panel shows (Windows tray panel and, relayed, the Mac
+/// menu-bar panel).  Built on demand only while a panel is open.
+pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
+    use serde_json::json;
+    let cfg = shared.cfg.read().unwrap().clone();
+    let w = shared.world.lock().unwrap();
+    let cur = cursor_monitor(shared, &w).map(|c| c.0);
+    let mons: Vec<_> = w
+        .monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let ids: Vec<&str> = m.id.split('|').collect();
+            let win = w.display_of(Computer::Win, i).map(|d| d.key.clone());
+            let mac = w.display_of(Computer::Mac, i).map(|d| d.key.clone());
+            json!({
+                "index": i, "name": m.name, "source": w.sources[i].map(cname),
+                "x": m.phys.x, "y": m.phys.y, "w": m.phys.w, "h": m.phys.h,
+                "cursor": cur == Some(i),
+                "primary": monkvm_core::edid::key_matches(&cfg.mac.primary, mac.as_deref().unwrap_or("")) && w.sources[i] == Some(Computer::Mac),
+                "win_id": win.clone().unwrap_or_else(|| ids.first().unwrap_or(&"").to_string()),
+                "mac_id": mac.clone().unwrap_or_else(|| ids.get(1).unwrap_or(&"").to_string()),
+                "win_seen": win.is_some(), "mac_seen": mac.is_some(),
+                "fixed": cfg.monitors.get(i).and_then(|c| c.fixed.clone()),
+                "win_input": cfg.monitor_input(i, "win"),
+                "mac_input": cfg.monitor_input(i, "mac"),
+                "special": cfg.monitors.get(i).map(|c| c.switches.iter().any(|s| s.method != "ddc" || s.vcp != 0x60)).unwrap_or(false),
+                "inputs": win.as_deref().and_then(crate::ddc::probed).map(|p| {
+                    let mut v = p.inputs.clone();
+                    if let Some(c) = p.current { if !v.iter().any(|&x| x & 0xFF == c & 0xFF) { v.push(c); } }
+                    v
+                }).unwrap_or_default(),
+                "probing": PROBING.load(Ordering::Relaxed),
+            })
+        })
+        .collect();
+    drop(w);
+    let binds = shared.bindings.read().unwrap();
+    let hotkeys: Vec<_> = cfg
+        .hotkeys
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let b = binds.iter().position(|b| b.action.label == h.keys);
+            json!({
+                "index": i, "keys": h.keys, "sources": h.sources, "control": h.control,
+                "audio_output": h.audio_output, "audio_mic": h.audio_mic,
+                "bind": b, "local": false,
+                "desc": b.map(|b| crate::tray::describe(shared, &binds[b].action)).unwrap_or_default(),
+            })
+        })
+        .collect();
+    drop(binds);
+    let peer = shared.peer.lock().unwrap().clone();
+    let rtt = shared.stats.last_rtt_us.load(Ordering::Relaxed) as f64 / 1000.0;
+    let pairing = crate::net_host::pairing_state();
+    json!({
+        "connected": shared.connected(),
+        "peer": peer.map(|p| p.split(" (").next().unwrap_or("").to_string()),
+        "rtt_ms": if rtt > 0.0 { Some(rtt) } else { None },
+        "here": "win",
+        "control": cname(shared.control()),
+        "monitors": mons,
+        "audio": {
+            "output": cfg.audio.output, "mic": cfg.audio.mic, "note": shared.audio_note.lock().unwrap().clone(),
+            "win_input": cfg.audio.win_input_device, "win_inputs": crate::audio::inputs_json(),
+            "win_output": cfg.audio.win_output_device, "win_outputs": crate::audio::outputs_json(),
+            "mic_blocked": crate::autostart::mic_blocked(),
+        },
+        "hotkeys": hotkeys,
+        "autostart": crate::autostart::enabled(),
+        "version": monkvm_core::VERSION,
+        "update": crate::update::state_json(shared),
+        "win_name": std::env::var("COMPUTERNAME").unwrap_or_default(),
+        "pairing": pairing,
+        "error": shared.last_error.lock().unwrap().clone(),
+        "prefs": monkvm_core::prefs::load(&shared.dir),
+        "power": { "mode": cfg.power.mode, "minutes": cfg.power.minutes },
+        "mac_input": cfg.input.mac_input_to_windows,
+        "tray_pinned": crate::autostart::tray_pinned(),
+    })
+}
+
+/// A DDC probe from the panel is running.
+static PROBING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Change config.toml from the panel and apply it.
+fn edit_cfg(shared: &Arc<Shared>, f: impl FnOnce(&mut monkvm_core::config::Config) -> Result<(), String>) {
+    {
+        let mut cfg = shared.cfg.write().unwrap();
+        let mut c = cfg.clone();
+        if let Err(e) = f(&mut c) {
+            shared.set_error(Some(e));
+            return;
+        }
+        if let Err(e) = c.save(&shared.cfg_path) {
+            warn!("save: {e}");
+            shared.set_error(Some(e));
+            return;
+        }
+        *cfg = c;
+    }
+    crate::reload_config(shared);
+}
+
+static MAC_PANEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Send the panel state to the Mac while its panel is open.
+pub fn push_mac_state(shared: &Arc<Shared>) {
+    if MAC_PANEL.load(Ordering::Relaxed) && shared.connected() {
+        let mut v = ui_state(shared);
+        v["pairing"] = serde_json::Value::Null;
+        shared.send(HostMsg::UiState { json: v.to_string() });
+    }
+}
+
+/// A command from a panel.  `from_mac` = the Mac's panel (local actions such
+/// as quit/open files are handled on the Mac itself).
+pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
+    use monkvm_core::layout::{ControlSpec, SourceOp};
+    let cmd = v["cmd"].as_str().unwrap_or("");
+    let to_op = |s: &str| match s {
+        "toggle" => SourceOp::Toggle,
+        "mac" => SourceOp::Set(Computer::Mac),
+        "win" => SourceOp::Set(Computer::Win),
+        _ => SourceOp::Keep,
+    };
+    let action = |sources, control| Action {
+        label: "panel".into(),
+        sources,
+        control,
+        audio_output: SourceOp::Keep,
+        audio_mic: SourceOp::Keep,
+    };
+    match cmd {
+        "source" => {
+            let Some(i) = v["mon"].as_u64() else { return };
+            let a = action(vec![(i as usize, to_op(v["to"].as_str().unwrap_or("toggle")))], ControlSpec::Keep);
+            shared.event(Event::Action(a));
+        }
+        "control" => {
+            let c = if v["to"] == "mac" { ControlSpec::Mac } else { ControlSpec::Win };
+            shared.event(Event::Action(action(vec![], c)));
+        }
+        "audio" => {
+            let o = v["output"].as_str().map(to_op).unwrap_or(SourceOp::Keep);
+            let m = v["mic"].as_str().map(to_op).unwrap_or(SourceOp::Keep);
+            crate::audio::set_route_mode(shared, o, m, v["output"].as_str());
+        }
+        "run" => {
+            let Some(i) = v["index"].as_u64() else { return };
+            let keys = shared.cfg.read().unwrap().hotkeys.get(i as usize).map(|h| h.keys.clone());
+            let b = keys.and_then(|k| shared.bindings.read().unwrap().iter().position(|b| b.action.label == k));
+            if let Some(b) = b {
+                shared.event(Event::Hotkey(b));
+            }
+        }
+        "hotkey_set" => {
+            let (Some(i), Some(keys)) = (v["index"].as_u64(), v["keys"].as_str()) else { return };
+            if let Err(e) = monkvm_core::hotkey::Hotkey::parse(keys) {
+                shared.set_error(Some(format!("Hotkey: {e}")));
+                return;
+            }
+            edit_cfg(shared, |c| {
+                let h = c.hotkeys.get_mut(i as usize).ok_or("no such hotkey")?;
+                info!("hotkey {} -> {keys}", h.keys);
+                h.keys = keys.to_string();
+                Ok(())
+            });
+        }
+        "hotkey_edit" => {
+            let Some(i) = v["index"].as_u64() else { return };
+            edit_cfg(shared, |c| {
+                let names: Vec<String> = c.monitors.iter().map(|m| m.name.clone()).collect();
+                let h = c.hotkeys.get_mut(i as usize).ok_or("no such hotkey")?;
+                if let Some(src) = v["sources"].as_object() {
+                    h.sources.clear();
+                    for (k, op) in src {
+                        let op = op.as_str().unwrap_or("keep");
+                        if op != "keep" && names.iter().any(|n| n == k) {
+                            h.sources.insert(k.clone(), op.to_string());
+                        }
+                    }
+                }
+                if let Some(ctl) = v["control"].as_str() {
+                    h.control = ctl.to_string();
+                }
+                if let Some(a) = v["audio_output"].as_str() {
+                    h.audio_output = if a == "keep" { String::new() } else { a.to_string() };
+                }
+                if let Some(a) = v["audio_mic"].as_str() {
+                    h.audio_mic = if a == "keep" { String::new() } else { a.to_string() };
+                }
+                Ok(())
+            });
+        }
+        "hotkey_add" => edit_cfg(shared, |c| {
+            let used: Vec<String> = c.hotkeys.iter().map(|h| h.keys.to_ascii_lowercase()).collect();
+            let keys = (1..=24)
+                .map(|n| format!("Ctrl+Alt+F{n}"))
+                .chain((1..=9).map(|n| format!("Ctrl+Alt+{n}")))
+                .find(|k| !used.contains(&k.to_ascii_lowercase()))
+                .ok_or("no free hotkey")?;
+            c.hotkeys.push(monkvm_core::config::HotkeyCfg {
+                keys,
+                sources: Default::default(),
+                control: "dynamic".into(),
+                audio_output: String::new(),
+                audio_mic: String::new(),
+            });
+            Ok(())
+        }),
+        "hotkey_del" => {
+            let Some(i) = v["index"].as_u64() else { return };
+            edit_cfg(shared, |c| {
+                if (i as usize) < c.hotkeys.len() {
+                    c.hotkeys.remove(i as usize);
+                }
+                Ok(())
+            });
+        }
+        "mon_move" => {
+            let (Some(i), Some(x), Some(y)) = (v["mon"].as_u64(), v["x"].as_f64(), v["y"].as_f64()) else { return };
+            edit_cfg(shared, |c| {
+                let m = c.monitors.get_mut(i as usize).ok_or("no such monitor")?;
+                m.x = x.round();
+                m.y = y.round();
+                // keep the layout anchored at 0,0
+                let minx = c.monitors.iter().map(|m| m.x).fold(f64::INFINITY, f64::min);
+                let miny = c.monitors.iter().map(|m| m.y).fold(f64::INFINITY, f64::min);
+                for m in &mut c.monitors {
+                    m.x -= minx;
+                    m.y -= miny;
+                }
+                Ok(())
+            });
+        }
+        "mon_input" => {
+            let (Some(i), Some(to), Some(val)) = (v["mon"].as_u64(), v["to"].as_str(), v["value"].as_u64()) else { return };
+            if to != "win" && to != "mac" {
+                return;
+            }
+            edit_cfg(shared, |c| {
+                c.set_monitor_input(i as usize, to, val as u16);
+                Ok(())
+            });
+        }
+        "mon_rename" => {
+            let (Some(i), Some(name)) = (v["mon"].as_u64(), v["name"].as_str()) else { return };
+            edit_cfg(shared, |c| c.rename_monitor(i as usize, name));
+        }
+        "probe_inputs" => {
+            if PROBING.swap(true, Ordering::Relaxed) {
+                return;
+            }
+            let sh = shared.clone();
+            std::thread::spawn(move || {
+                let ds = crate::displays::enumerate();
+                for d in ds.iter().filter(|d| !d.os.builtin && !d.os.key.starts_with("GDI:")) {
+                    crate::ddc::probe(d);
+                }
+                PROBING.store(false, Ordering::Relaxed);
+                sh.tray_refresh();
+            });
+        }
+        "mac_active" => crate::power::mac_active(shared),
+        "audio_input" => {
+            let name = v["name"].as_str().unwrap_or("").to_string();
+            edit_cfg(shared, |c| {
+                c.audio.win_input_device = name;
+                Ok(())
+            });
+            crate::audio::apply(shared);
+        }
+        "mac_busy" => crate::power::mac_busy(),
+        "audio_output" => {
+            let name = v["name"].as_str().unwrap_or("").to_string();
+            edit_cfg(shared, |c| {
+                c.audio.win_output_device = name;
+                Ok(())
+            });
+            crate::audio::apply(shared);
+        }
+        "mac_input" => {
+            let on = v["on"].as_bool().unwrap_or(true);
+            edit_cfg(shared, |c| {
+                c.input.mac_input_to_windows = on;
+                Ok(())
+            });
+        }
+        "power" => {
+            let mode = v["mode"].as_str().unwrap_or("off").to_string();
+            let minutes = v["minutes"].as_u64().map(|m| m.clamp(1, 240) as u32);
+            edit_cfg(shared, |c| {
+                if matches!(mode.as_str(), "off" | "windows" | "custom") {
+                    c.power.mode = mode;
+                }
+                if let Some(m) = minutes {
+                    c.power.minutes = m;
+                }
+                Ok(())
+            });
+        }
+        "pair" => crate::net_host::pairing_answer(shared, v["accept"].as_bool().unwrap_or(false)),
+        "detect" => shared.event(Event::DetectSources),
+        _ if from_mac => {}
+        "ui_pref" => {
+            monkvm_core::prefs::update(&shared.dir, v["lang"].as_str(), v["theme"].as_str());
+        }
+        // Sound test: only from the Windows panel (local devices).
+        "audio_test" => {
+            if v["on"].as_bool().unwrap_or(true) && crate::panel::is_open() {
+                crate::audiotest::renew(shared, v["monitor"].as_bool().unwrap_or(false));
+            } else {
+                crate::audiotest::stop();
+            }
+        }
+        "audio_tone" => crate::audiotest::tone(shared),
+        "tray_pin" => {
+            if let Err(e) = crate::autostart::set_tray_pinned(v["on"].as_bool().unwrap_or(true)) {
+                warn!("tray pin: {e}");
+            }
+            shared.tray_refresh();
+        }
+        "copy_key" => {
+            let k = shared.cfg.read().unwrap().network.key.clone();
+            crate::tray::set_clipboard(&k);
+        }
+        "redetect" => {
+            let _ = std::fs::copy(&shared.cfg_path, shared.cfg_path.with_extension("toml.bak"));
+            let old = shared.cfg.read().unwrap().clone();
+            let sh = shared.clone();
+            std::thread::spawn(move || {
+                let c = crate::detected_config(Some(&old));
+                info!("re-detected {} monitor(s); previous config saved as config.toml.bak", c.monitors.len());
+                edit_cfg(&sh, |cfg| {
+                    *cfg = c;
+                    Ok(())
+                });
+                sh.tray_refresh();
+            });
+        }
+        "autostart" => {
+            let on = !crate::autostart::enabled();
+            if let Err(e) = crate::autostart::set(on) {
+                warn!("autostart: {e}");
+            }
+        }
+        "open_config" => crate::tray::open_path(&shared.cfg_path.to_string_lossy()),
+        "mic_privacy" => crate::tray::open_path("ms-settings:privacy-microphone"),
+        "open_logs" => {
+            if let Some(p) = monkvm_core::logger::path() {
+                crate::tray::open_path(&p.to_string_lossy());
+            }
+        }
+        "diag" => {
+            shared.send(HostMsg::DiagRequest);
+            let p = crate::diag::write_report(shared);
+            crate::tray::open_path(&p.to_string_lossy());
+        }
+        "quit" => crate::quit(shared),
+        "update" => crate::update::install(shared.clone(), v["version"].as_str().map(String::from)),
+        "update_check" => {
+            let sh = shared.clone();
+            std::thread::spawn(move || crate::update::check(&sh));
+        }
+        "update_beta" => crate::update::set_beta(shared, v["beta"].as_bool().unwrap_or(false)),
+        _ => {}
+    }
+    shared.tray_refresh();
+}
+
+
+/// Hardware self-test of the Mac half cursor (selftest.request in the config
+/// folder): 10 real round trips Windows -> Mac -> Windows through the normal
+/// code paths (Enter, forwarded moves, the Mac's own edge report, Leave), then
+/// the Mac's cursor state after each.  Results in selftest.txt.
+fn selftest_cursor(shared: &Arc<Shared>) {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let diag = shared.dir.join("diag-mac.txt");
+    let mut ok = 0;
+    for round in 1..=10 {
+        if !shared.connected() {
+            let _ = writeln!(out, "round {round}: Mac not connected");
+            break;
+        }
+        if shared.control() != Computer::Win {
+            shared.input(InputCmd::GoLocal { point: None });
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        // Into the Mac, at the middle of a display it can use.
+        let entry = {
+            let w = shared.world.lock().unwrap();
+            w.visible_displays(Computer::Mac).first().map(|d| d.rect.center())
+        };
+        let Some((x, y)) = entry else {
+            let _ = writeln!(out, "round {round}: no monitor shows the Mac");
+            break;
+        };
+        shared.input(InputCmd::GoRemote { x, y: y - 100.0 + round as f64 * 20.0 });
+        std::thread::sleep(Duration::from_millis(250));
+        // Move right (round odd) or left until the Mac reports an edge that
+        // leads back to Windows, like a real mouse would.
+        let dx = if round % 2 == 1 { 45.0 } else { -45.0 };
+        let t0 = Instant::now();
+        let mut back = false;
+        while t0.elapsed() < Duration::from_secs(3) {
+            if shared.control() == Computer::Win {
+                back = true;
+                break;
+            }
+            shared.send(HostMsg::Move { dx, dy: 0.0 });
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if !back {
+            // That direction is a wall: try the other one.
+            let t1 = Instant::now();
+            while t1.elapsed() < Duration::from_secs(3) {
+                if shared.control() == Computer::Win {
+                    back = true;
+                    break;
+                }
+                shared.send(HostMsg::Move { dx: -dx, dy: 0.0 });
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        let before = std::fs::metadata(&diag).and_then(|m| m.modified()).ok();
+        shared.send(HostMsg::DiagRequest);
+        let t2 = Instant::now();
+        while t2.elapsed() < Duration::from_secs(3) && std::fs::metadata(&diag).and_then(|m| m.modified()).ok() == before {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let text = std::fs::read_to_string(&diag).unwrap_or_default();
+        let pick = |k: &str| text.lines().find(|l| l.starts_with(k)).unwrap_or("?").to_string();
+        let cursor = pick("cursor at");
+        let state = pick("cursor hidden");
+        let inj = pick("injector:");
+        // Good: at the park point (hidden on a monitor showing Windows) or hidden.
+        let park = inj.split("park Some((").nth(1).and_then(|r| r.split("))").next()).map(|p| p.replace(' ', ""));
+        let at = cursor.split('(').nth(1).and_then(|r| r.split(')').next()).map(|p| p.replace(' ', ""));
+        let good = back
+            && (state.contains("hidden by monkvm true")
+                || matches!((&park, &at), (Some(p), Some(a)) if {
+                    let pv: Vec<f64> = p.split(',').filter_map(|v| v.parse().ok()).collect();
+                    let av: Vec<f64> = a.split(',').filter_map(|v| v.parse().ok()).collect();
+                    pv.len() == 2 && av.len() == 2 && (pv[0] - av[0]).abs() < 2.0 && (pv[1] - av[1]).abs() < 2.0
+                }));
+        if good {
+            ok += 1;
+        }
+        let _ = writeln!(out, "round {round}: back_to_windows={back} {} | {cursor} | {state} | {inj}", if good { "OK" } else { "HALF CURSOR" });
+    }
+    let _ = writeln!(out, "result: {ok}/10 OK");
+    info!("cursor self-test: {ok}/10 OK");
+    let _ = std::fs::write(shared.dir.join("selftest.txt"), out);
 }

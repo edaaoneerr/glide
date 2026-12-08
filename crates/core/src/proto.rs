@@ -35,6 +35,22 @@ pub enum HostMsg {
     Hotkeys { list: Vec<(String, u8, u16)> },
     /// Status line for the Mac menu bar.
     Status { text: String },
+    /// One chunk of a rich clipboard transfer (see clip.rs).
+    ClipChunk { id: u32, last: bool, data: Vec<u8> },
+    /// Audio routes; the key encrypts UDP audio for this connection.
+    Audio { routes: crate::audio::Routes, key: Vec<u8>, port: u16, buffer_ms: u32, mic_device: String },
+    /// Panel state (JSON, see hub::ui_state) while the Mac panel is open.
+    UiState { json: String },
+    /// Turn the displays off (`on` false) unless the Mac was used locally in
+    /// the last `idle_secs`, or wake them.  (Added in protocol 2 builds
+    /// >= 0.1.31; only sent when the feature is on.)
+    Power { on: bool, idle_secs: u32 },
+    /// The Mac's own mouse/keyboard now drive Windows (`on`): forward them
+    /// (RMove ...) and keep them away from the Mac.  (>= 0.1.32)
+    Remote { on: bool },
+    /// Name of the Windows microphone sent to the Mac; the Mac's virtual
+    /// microphone shows this name.  (>= 0.1.52)
+    MicName { name: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,6 +69,26 @@ pub enum AgentMsg {
     Cursor { display: String, x: f64, y: f64 },
     /// Accessibility permission missing: input cannot be injected.
     PermissionMissing { what: String },
+    /// One chunk of a rich clipboard transfer (see clip.rs).
+    ClipChunk { id: u32, last: bool, data: Vec<u8> },
+    /// Mac audio state for the status line ("ok" false = problem to show).
+    AudioState { ok: bool, text: String },
+    /// Toggle a headset route from the Mac menu (true = output, false = mic).
+    AudioToggle { output: bool },
+    /// A command from the Mac panel (JSON, see hub::ui_command).
+    UiCommand { json: String },
+    /// The Mac's OWN mouse pushed past the edge at (x, y) on `display`
+    /// (Windows has control, or not: either way it asks to cross).  (>= 0.1.32)
+    LocalEdge { display: String, x: f64, y: f64, dir: Dir },
+    /// Input from the Mac's own devices while HostMsg::Remote is on.
+    /// Motion in Mac points (accelerated by macOS).
+    RMove { dx: f32, dy: f32 },
+    /// 1 left, 2 right, 3 middle, 4 back, 5 forward
+    RButton { button: u8, down: bool },
+    /// Windows wheel units (120 = one notch); y positive = scroll up.
+    RWheel { dx: i32, dy: i32 },
+    /// HID usage, physical position.
+    RKey { hid: u16, down: bool },
 }
 
 pub fn encode<T: Serialize>(m: &T) -> Vec<u8> {
@@ -76,5 +112,18 @@ mod tests {
         assert!(encode(&k).len() <= 5);
         let e = AgentMsg::Edge { display: "GSM5CEC".into(), x: 0.0, y: 1.0, dir: Dir::Left };
         assert_eq!(decode::<AgentMsg>(&encode(&e)).unwrap(), e);
+        let r = AgentMsg::RMove { dx: 2.5, dy: -1.0 };
+        assert!(encode(&r).len() <= 10);
+        assert_eq!(decode::<AgentMsg>(&encode(&r)).unwrap(), r);
     }
+}
+
+/// Messages on the pairing channel (see net::pair_*).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum PairMsg {
+    /// Mac -> Windows: who is asking.
+    Request { name: String },
+    /// Windows -> Mac: accepted; the long-term key and the host's TCP port.
+    Accepted { key: String, port: u16, host_name: String },
+    Rejected,
 }

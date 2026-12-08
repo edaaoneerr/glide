@@ -18,12 +18,19 @@
 //!   `max_move_rate_hz` packets/s with a high resolution timer.
 //! * The Windows cursor is parked on a monitor that currently shows the Mac,
 //!   i.e. physically invisible.
+//!
+//! Reverse mode (the Mac's OWN mouse/keyboard drive Windows):
+//! * Entered when the Mac reports its own cursor pushing an edge toward a
+//!   monitor that shows Windows (AgentMsg::LocalEdge).  The Mac then swallows
+//!   its local input and forwards it; we inject it with SendInput (absolute
+//!   moves: no second acceleration).  Nothing changes for the Windows mouse:
+//!   no hook, and touching it ends reverse mode at once.
 
 use crate::shared::*;
 use monkvm_core::hotkey::{Hotkey, Trigger};
 use monkvm_core::keymap;
 use monkvm_core::layout::{Computer, Dir, Rect, Route};
-use monkvm_core::proto::HostMsg;
+use monkvm_core::proto::{AgentMsg, HostMsg};
 use monkvm_core::{info, warn};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -84,6 +91,11 @@ struct State {
     last_abs: Option<(i32, i32)>,
     prev_fg: HWND,
     last_edge_log: Instant,
+    // reverse mode (Mac's own devices drive Windows)
+    reverse: bool,
+    rev_pos: (f64, f64),
+    rev_buttons: u8,
+    rev_keys: HashSet<u16>,
 }
 
 thread_local! {
@@ -153,6 +165,7 @@ pub fn run(shared: Arc<Shared>) {
         let speed = if cfg.input.mac_pointer_speed > 0.0 { cfg.input.mac_pointer_speed as f32 } else { windows_pointer_speed() };
         info!("input thread up; Mac pointer speed x{speed}");
         shared.input_hwnd.store(hwnd as isize, Ordering::Release);
+        restore_cursor_after_crash(&shared);
         ST.with(|s| {
             *s.borrow_mut() = Some(State {
                 shared: shared.clone(),
@@ -183,6 +196,10 @@ pub fn run(shared: Arc<Shared>) {
                 last_abs: None,
                 prev_fg: null_mut(),
                 last_edge_log: Instant::now(),
+                reverse: false,
+                rev_pos: (0.0, 0.0),
+                rev_buttons: 0,
+                rev_keys: HashSet::new(),
             })
         });
         let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), hinst, 0);
@@ -210,6 +227,7 @@ pub fn run(shared: Arc<Shared>) {
                             go_local(s, None);
                         }
                         ClipCursor(null());
+                        blank_cursor(&s.shared, false);
                         UnhookWindowsHookEx(s.kb_hook);
                     });
                     return;
@@ -234,6 +252,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 InputCmd::GoLocal { point } => {
                     with(|s| {
+                        if s.reverse && !s.shared.connected() {
+                            stop_reverse(s, false);
+                        }
                         if s.remote {
                             go_local(s, point);
                         } else if let Some((x, y)) = point {
@@ -246,6 +267,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 InputCmd::Refresh => {
                     with(refresh);
+                }
+                InputCmd::FromMac(m) => {
+                    with(|s| from_mac(s, m));
                 }
                 InputCmd::Quit => PostQuitMessage(0),
             }
@@ -290,6 +314,12 @@ fn refresh(s: &mut State) {
         s.exits,
         s.remote
     );
+    if s.remote {
+        // A monitor may just have left Windows (its input switched), and
+        // Windows moved the cursor to the edge of another one: park again.
+        let park = s.shared.world.lock().unwrap().park_point(Computer::Win);
+        park_cursor(s, park);
+    }
     if !s.remote {
         apply_clip(s);
         // Escape hatch: if the cursor is now on a hidden display, bring it back.
@@ -307,7 +337,7 @@ fn any_hidden(s: &State) -> bool {
 }
 
 fn update_raw(s: &mut State) {
-    let want = s.remote || s.exits || any_hidden(s) || s.mouse_bindings;
+    let want = s.remote || s.reverse || s.exits || any_hidden(s) || s.mouse_bindings;
     if want == s.raw_on {
         return;
     }
@@ -412,6 +442,9 @@ fn go_remote(s: &mut State, x: f64, y: f64) {
     if !s.shared.connected() {
         return;
     }
+    if s.reverse {
+        stop_reverse(s, false); // Enter below also ends it on the Mac
+    }
     unsafe {
         // 1. Release keys Windows believes are held (e.g. Ctrl+Alt of the hotkey).
         release_local_keys(s);
@@ -431,14 +464,7 @@ fn go_remote(s: &mut State, x: f64, y: f64) {
         ClipCursor(null());
         s.clip = None;
         let park = s.shared.world.lock().unwrap().park_point(Computer::Win);
-        let (px, py) = match park {
-            Some((x, y)) => (x as i32, y as i32),
-            None => {
-                let v = virtual_screen();
-                (v.right - 1, v.bottom - 1)
-            }
-        };
-        SetCursorPos(px, py);
+        let (px, py) = park_cursor(s, park);
         // 4. Keyboard focus to our invisible window so Windows apps (and games
         //    reading raw keyboard) are not fed keystrokes meant for the Mac.
         take_focus(s, px, py);
@@ -449,8 +475,65 @@ fn go_remote(s: &mut State, x: f64, y: f64) {
     info!("control -> Mac at ({x},{y})");
 }
 
+/// Put the Windows cursor where nobody sees it while the Mac has control: on
+/// a monitor that shows the Mac.  If Windows sees no such monitor (it left
+/// Windows when its input switched), Windows itself drops the cursor at the
+/// edge of the remaining monitor, where a sliver of it stays visible: then
+/// the cursor is made blank until control comes back.
+fn park_cursor(s: &State, park: Option<(f64, f64)>) -> (i32, i32) {
+    let (px, py) = match park {
+        Some((x, y)) => (x as i32, y as i32),
+        None => {
+            let v = virtual_screen();
+            (v.right - 1, v.bottom - 1)
+        }
+    };
+    unsafe { SetCursorPos(px, py) };
+    blank_cursor(&s.shared, park.is_none());
+    (px, py)
+}
+
+static BLANK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Blank (or restore) the system cursors.  A marker file makes sure a crash
+/// can never leave the cursor invisible: the next start restores it.
+pub fn blank_cursor(shared: &Shared, on: bool) {
+    let marker = shared.dir.join("cursor-hidden");
+    if BLANK.swap(on, Ordering::AcqRel) == on {
+        return;
+    }
+    unsafe {
+        if on {
+            let _ = std::fs::write(&marker, b"1");
+            let and = [0xFFu8; 128];
+            let xor = [0u8; 128];
+            let hinst = GetModuleHandleW(null());
+            for id in [32512u32, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650, 32651] {
+                let c = CreateCursor(hinst, 0, 0, 32, 32, and.as_ptr() as _, xor.as_ptr() as _);
+                if !c.is_null() {
+                    SetSystemCursor(c, id); // takes ownership of c
+                }
+            }
+            info!("Windows cursor blanked (no monitor shows the Mac on Windows)");
+        } else {
+            SystemParametersInfoW(SPI_SETCURSORS, 0, null_mut(), 0);
+            let _ = std::fs::remove_file(&marker);
+            info!("Windows cursor restored");
+        }
+    }
+}
+
+/// At start: restore the cursor if a previous run died while it was blank.
+pub fn restore_cursor_after_crash(shared: &Shared) {
+    if shared.dir.join("cursor-hidden").exists() {
+        BLANK.store(true, Ordering::Release);
+        blank_cursor(shared, false);
+    }
+}
+
 fn go_local(s: &mut State, point: Option<(i32, i32)>) {
     flush_motion(s, true);
+    blank_cursor(&s.shared, false);
     s.shared.send(HostMsg::Leave);
     s.remote = false;
     s.shared.set_control(Computer::Win);
@@ -676,7 +759,17 @@ unsafe fn on_raw(lp: LPARAM) {
         return;
     }
     let m = ri.data.mouse;
-    with(|s| on_mouse(s, &m));
+    let injected = ri.header.hDevice.is_null(); // SendInput (our reverse moves)
+    with(|s| {
+        if s.reverse {
+            if injected {
+                return;
+            }
+            // The Windows mouse was touched: it takes over again.
+            stop_reverse(s, true);
+        }
+        on_mouse(s, &m)
+    });
 }
 
 fn on_mouse(s: &mut State, m: &RAWMOUSE) {
@@ -839,4 +932,231 @@ fn edge_check(s: &mut State, dx: i32, dy: i32) {
         }
         Route::Switch { .. } => {}
     }
+}
+
+// ----------------------------------------------------------- reverse mode --
+
+fn from_mac(s: &mut State, m: AgentMsg) {
+    match m {
+        AgentMsg::LocalEdge { display, x, y, dir } => local_edge(s, &display, x, y, dir),
+        _ if !s.reverse => {} // late packets after reverse mode ended
+        _ if !s.shared.connected() => stop_reverse(s, false),
+        AgentMsg::RMove { dx, dy } => rev_move(s, dx as f64, dy as f64),
+        AgentMsg::RButton { button, down } => rev_button(s, button, down),
+        AgentMsg::RWheel { dx, dy } => unsafe {
+            if dy != 0 {
+                send_mouse(MOUSEEVENTF_WHEEL, dy, 0, 0);
+            }
+            if dx != 0 {
+                send_mouse(MOUSEEVENTF_HWHEEL, dx, 0, 0);
+            }
+        },
+        AgentMsg::RKey { hid, down } => rev_key(s, hid, down),
+        _ => {}
+    }
+}
+
+/// The Mac's own mouse pushed an edge: cross to Windows if that edge leads here.
+fn local_edge(s: &mut State, display: &str, x: f64, y: f64, dir: Dir) {
+    if s.reverse {
+        return;
+    }
+    let cfg = s.shared.cfg.read().unwrap().input.clone();
+    if !cfg.mac_input_to_windows {
+        return;
+    }
+    let route = s.shared.world.lock().unwrap().route(Computer::Mac, display, x, y, dir);
+    let Route::Switch { to: Computer::Win, x, y, .. } = route else {
+        if let Route::Warp { x, y } = route {
+            s.shared.send(HostMsg::Warp { x, y });
+        }
+        return;
+    };
+    let p = (x as i32, y as i32);
+    if s.remote {
+        go_local(s, Some(p)); // Windows mouse was driving the Mac: Leave first
+    } else {
+        refresh(s);
+        unsafe { SetCursorPos(p.0, p.1) };
+    }
+    s.reverse = true;
+    s.rev_pos = (x, y);
+    s.rev_buttons = 0;
+    s.rev_keys.clear();
+    update_raw(s); // to notice the Windows mouse taking over
+    s.shared.send(HostMsg::Remote { on: true });
+    s.shared.stats.edge_switches.fetch_add(1, Ordering::Relaxed);
+    info!("Mac's own mouse/keyboard -> Windows at {p:?} (from {display} {dir:?})");
+}
+
+/// Leave reverse mode; `tell_mac` = the Mac must stop forwarding (otherwise
+/// an Enter or the disconnect does that).
+fn stop_reverse(s: &mut State, tell_mac: bool) {
+    if !s.reverse {
+        return;
+    }
+    s.reverse = false;
+    unsafe {
+        for b in 1..=5u8 {
+            if s.rev_buttons & (1 << (b - 1)) != 0 {
+                rev_button_raw(b, false);
+            }
+        }
+        let keys: Vec<u16> = s.rev_keys.drain().collect();
+        for hid in keys {
+            inject_key(hid, false);
+        }
+    }
+    s.rev_buttons = 0;
+    if tell_mac {
+        s.shared.send(HostMsg::Remote { on: false });
+    }
+    update_raw(s);
+    info!("reverse mode off");
+}
+
+unsafe fn send_mouse(flags: u32, data: i32, dx: i32, dy: i32) {
+    let mut i: INPUT = std::mem::zeroed();
+    i.r#type = INPUT_MOUSE;
+    i.Anonymous.mi = MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: MAGIC };
+    SendInput(1, &i, std::mem::size_of::<INPUT>() as i32);
+}
+
+unsafe fn inject_abs(x: f64, y: f64) {
+    let v = virtual_screen();
+    let w = (v.right - v.left - 1).max(1) as f64;
+    let h = (v.bottom - v.top - 1).max(1) as f64;
+    let nx = ((x - v.left as f64) * 65535.0 / w).round() as i32;
+    let ny = ((y - v.top as f64) * 65535.0 / h).round() as i32;
+    send_mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, 0, nx, ny);
+}
+
+fn rev_move(s: &mut State, dx: f64, dy: f64) {
+    let speed = s.shared.cfg.read().unwrap().input.mac_input_speed;
+    let speed = if speed > 0.0 { speed } else { 1.0 };
+    // Something else moved the cursor (layout refresh, an app): follow it.
+    let mut p = POINT { x: 0, y: 0 };
+    unsafe { GetCursorPos(&mut p) };
+    if (p.x as f64 - s.rev_pos.0).abs() > 1.5 || (p.y as f64 - s.rev_pos.1).abs() > 1.5 {
+        s.rev_pos = (p.x as f64, p.y as f64);
+    }
+    let (ox, oy) = s.rev_pos;
+    let (dx, dy) = (dx * speed, dy * speed);
+    let (mut x, mut y) = (ox + dx, oy + dy);
+    let vis_at = |s: &State, x: f64, y: f64| s.disps.iter().position(|d| d.visible && d.rect.contains(x, y));
+    let mut edge: Option<(Dir, f64)> = None;
+    if vis_at(s, x, y).is_none() {
+        // Same wall sliding as on the Mac: horizontal first, then vertical.
+        if vis_at(s, x, oy).is_none() {
+            if let Some(i) = vis_at(s, ox, oy) {
+                let r = s.disps[i].rect;
+                let cx = x.clamp(r.x, r.right() - 1.0);
+                edge = Some((if dx < 0.0 { Dir::Left } else { Dir::Right }, (x - cx).abs()));
+                x = cx;
+            }
+        }
+        if vis_at(s, x, y).is_none() {
+            if let Some(i) = vis_at(s, x, oy).or_else(|| vis_at(s, ox, oy)) {
+                let r = s.disps[i].rect;
+                let cy = y.clamp(r.y, r.bottom() - 1.0);
+                let over = (y - cy).abs();
+                if edge.map_or(true, |e| over > e.1) {
+                    edge = Some((if dy < 0.0 { Dir::Up } else { Dir::Down }, over));
+                }
+                y = cy;
+            }
+        }
+        if vis_at(s, x, y).is_none() {
+            let q = correct_hidden(s, x as i32, y as i32).or_else(|| {
+                s.disps.iter().find(|d| d.visible).map(|d| {
+                    let (cx, cy) = d.rect.clamp(x, y);
+                    (cx as i32, cy as i32)
+                })
+            });
+            if let Some((qx, qy)) = q {
+                x = qx as f64;
+                y = qy as f64;
+            }
+        }
+    }
+    s.rev_pos = (x, y);
+    unsafe { inject_abs(x, y) };
+    let Some((dir, _)) = edge else { return };
+    if s.rev_buttons != 0 {
+        return; // never switch in the middle of a drag
+    }
+    let Some(i) = vis_at(s, x, y) else { return };
+    let key = s.disps[i].key.clone();
+    let route = s.shared.world.lock().unwrap().route(Computer::Win, &key, x, y, dir);
+    match route {
+        Route::Switch { to: Computer::Mac, x: mx, y: my, .. } => {
+            info!("Mac's own mouse back to the Mac at ({mx},{my})");
+            s.shared.stats.edge_switches.fetch_add(1, Ordering::Relaxed);
+            // Park the Windows cursor like a normal switch; Enter tells the
+            // Mac to stop forwarding and show its cursor there.
+            go_remote(s, mx, my);
+        }
+        Route::Warp { x, y } => {
+            s.rev_pos = (x, y);
+            unsafe { inject_abs(x, y) };
+        }
+        _ => {}
+    }
+}
+
+unsafe fn rev_button_raw(b: u8, down: bool) {
+    let (flags, data) = match (b, down) {
+        (1, true) => (MOUSEEVENTF_LEFTDOWN, 0),
+        (1, false) => (MOUSEEVENTF_LEFTUP, 0),
+        (2, true) => (MOUSEEVENTF_RIGHTDOWN, 0),
+        (2, false) => (MOUSEEVENTF_RIGHTUP, 0),
+        (3, true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
+        (3, false) => (MOUSEEVENTF_MIDDLEUP, 0),
+        (4, true) => (MOUSEEVENTF_XDOWN, XBUTTON1 as i32),
+        (4, false) => (MOUSEEVENTF_XUP, XBUTTON1 as i32),
+        (5, true) => (MOUSEEVENTF_XDOWN, XBUTTON2 as i32),
+        (5, false) => (MOUSEEVENTF_XUP, XBUTTON2 as i32),
+        _ => return,
+    };
+    send_mouse(flags, data, 0, 0);
+}
+
+fn rev_button(s: &mut State, b: u8, down: bool) {
+    if !(1..=5).contains(&b) {
+        return;
+    }
+    let bit = 1u8 << (b - 1);
+    if down {
+        s.rev_buttons |= bit;
+    } else if s.rev_buttons & bit == 0 {
+        return; // never an up without a down
+    } else {
+        s.rev_buttons &= !bit;
+    }
+    unsafe { rev_button_raw(b, down) };
+}
+
+/// Keys are injected WITHOUT our magic stamp: the keyboard hook then treats
+/// them like typed keys, so the hotkeys work from the Mac keyboard too.
+unsafe fn inject_key(hid: u16, down: bool) {
+    let Some((scan, ext)) = keymap::hid_to_scancode(hid) else { return };
+    let mut i: INPUT = std::mem::zeroed();
+    i.r#type = INPUT_KEYBOARD;
+    i.Anonymous.ki = KEYBDINPUT {
+        wVk: 0,
+        wScan: scan,
+        dwFlags: KEYEVENTF_SCANCODE | if ext { KEYEVENTF_EXTENDEDKEY } else { 0 } | if down { 0 } else { KEYEVENTF_KEYUP },
+        time: 0,
+        dwExtraInfo: 0,
+    };
+    SendInput(1, &i, std::mem::size_of::<INPUT>() as i32);
+}
+
+fn rev_key(s: &mut State, hid: u16, down: bool) {
+    if down {
+        s.rev_keys.insert(hid);
+    } else if !s.rev_keys.remove(&hid) {
+        return;
+    }
+    unsafe { inject_key(hid, down) };
 }

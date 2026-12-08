@@ -9,4 +9,6 @@ toml = "0.8"
 postcard = { version = "1", features = ["use-std"] }
 snow = { version = "0.9", default-features = false, features = ["default-resolver"] }
 base64 = "0.22"
+serde_json = "1"
 getrandom = "0.2"
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }

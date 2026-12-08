@@ -1,0 +1,41 @@
+name: Compatibility report
+description: Tell us whether input switching works on your monitor
+labels: [compatibility]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks! Reports like this are the fastest way to grow docs/COMPATIBILITY.md. "It does not work" reports are just as useful.
+  - type: input
+    id: monitor
+    attributes:
+      label: Monitor (brand and model)
+    validations:
+      required: true
+  - type: input
+    id: ids
+    attributes:
+      label: EDID ids (Panel → Monitors → Windows ID / Mac ID)
+  - type: input
+    id: connection
+    attributes:
+      label: Connections (e.g. PC on DisplayPort, Mac on HDMI 1 via USB-C adapter)
+  - type: input
+    id: gpu
+    attributes:
+      label: PC graphics card
+  - type: dropdown
+    id: result
+    attributes:
+      label: Does switching work?
+      options:
+        - Works both ways
+        - Works one way only
+        - Works with a workaround (describe below)
+        - Does not switch
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: Input values that work, method (ddc / nvapi / command), anything you changed in config.toml.
