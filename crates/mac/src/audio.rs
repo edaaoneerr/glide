@@ -405,11 +405,18 @@ pub fn install_mic_driver(
             let _ = sudo(&password, &["/usr/bin/killall", "coreaudiod"], Duration::from_secs(15));
             // 4. wait for the device
             step(4);
-            for _ in 0..40 {
+            let mut seen = false;
+            for _ in 0..80 {
                 std::thread::sleep(Duration::from_millis(250));
-                if unsafe { our_mic() }.is_some() {
+                seen = seen || unsafe { our_mic() }.is_some();
+                // ready = the device exists and the driver reached us
+                if seen && crate::micbridge::connected() {
                     return Ok(());
                 }
+            }
+            if seen {
+                let why = crate::micbridge::bind_error().unwrap_or_else(|| pick("no reply from the driver", "sürücüden yanıt yok"));
+                return Err(format!("{}: {why}", pick("the microphone appeared but cannot connect to monkvm", "mikrofon göründü ama monkvm'e bağlanamıyor")));
             }
             Err(pick("installed, but macOS does not show \"monkvm Mikrofon\" yet: restart the Mac", "kuruldu ama macOS \"monkvm Mikrofon\"u henüz göstermiyor: Mac'i yeniden başlat"))
         })();

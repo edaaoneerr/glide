@@ -16,6 +16,20 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Windows privacy blocks microphone access for desktop apps (then monkvm
+/// captures only silence).  Checks the user and machine switches.
+pub fn mic_blocked() -> bool {
+    const K: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
+    let deny = |root: HKEY, path: &str| unsafe {
+        let mut buf = [0u16; 16];
+        let mut size = (buf.len() * 2) as u32;
+        RegGetValueW(root, wide(path).as_ptr(), wide("Value").as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as _, &mut size) == 0
+            && String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1)]).eq_ignore_ascii_case("Deny")
+    };
+    let np = format!("{K}\\NonPackaged");
+    deny(HKEY_LOCAL_MACHINE, K) || deny(HKEY_CURRENT_USER, K) || deny(HKEY_CURRENT_USER, &np)
+}
+
 pub fn enabled() -> bool {
     unsafe {
         let mut size = 0u32;

@@ -30,43 +30,45 @@ struct Link {
     sent: std::sync::atomic::AtomicU32,
 }
 
-static LINK: OnceLock<Option<Link>> = OnceLock::new();
+static LINK: OnceLock<Link> = OnceLock::new();
 static BIND_ERR: Mutex<Option<String>> = Mutex::new(None);
 /// Never wait on LINK from the agent's message thread (input path).
 static NAME: Mutex<String> = Mutex::new(String::new());
 
 fn link() -> Option<&'static Link> {
-    LINK.get_or_init(|| {
-        // An old (v1) driver may still hold the port while it records:
-        // retry for a few seconds before giving up for this run.
-        let mut last = String::new();
-        for _ in 0..10 {
-            match UdpSocket::bind(("127.0.0.1", PORT)) {
-                Ok(sock) => {
-                    sock.set_read_timeout(Some(Duration::from_millis(500))).ok();
-                    let l = Link {
-                        sock,
-                        peer: Mutex::new(None),
-                        sent: Default::default(),
-                    };
-                    info!("mic bridge: listening on 127.0.0.1:{PORT}");
-                    return Some(l);
-                }
-                Err(e) => last = e.to_string(),
+    LINK.get()
+}
+
+/// Bind the port, retrying for as long as it takes: the previous driver
+/// (which listened there itself) holds it until coreaudiod restarts,
+/// e.g. right after the driver update.
+fn bind_forever() -> &'static Link {
+    let mut warned = false;
+    loop {
+        match UdpSocket::bind(("127.0.0.1", PORT)) {
+            Ok(sock) => {
+                sock.set_read_timeout(Some(Duration::from_millis(500))).ok();
+                *BIND_ERR.lock().unwrap() = None;
+                info!("mic bridge: listening on 127.0.0.1:{PORT}");
+                let _ = LINK.set(Link { sock, peer: Mutex::new(None), sent: Default::default() });
+                return LINK.get().unwrap();
             }
-            std::thread::sleep(Duration::from_millis(500));
+            Err(e) => {
+                if !warned {
+                    warn!("mic bridge: cannot listen on {PORT} yet ({e}); retrying");
+                    warned = true;
+                }
+                *BIND_ERR.lock().unwrap() = Some(format!("port {PORT}: {e}"));
+            }
         }
-        warn!("mic bridge: cannot listen on {PORT}: {last}");
-        *BIND_ERR.lock().unwrap() = Some(last);
-        None
-    })
-    .as_ref()
+        std::thread::sleep(Duration::from_secs(2));
+    }
 }
 
 /// Start the listener (once, at agent start).
 pub fn start() {
     std::thread::spawn(|| {
-        let Some(l) = link() else { return };
+        let l = bind_forever();
         let mut buf = [0u8; 64];
         let mut logged = false;
         loop {
@@ -100,19 +102,23 @@ pub fn start() {
 }
 
 fn peer() -> Option<(SocketAddr, DriverStats)> {
-    let l = LINK.get()?.as_ref()?;
+    let l = link()?;
     let g = l.peer.lock().unwrap();
     g.filter(|(_, t, _)| t.elapsed() < Duration::from_secs(3)).map(|(a, _, s)| (a, s))
 }
 
 /// The driver is installed, loaded and talking to us.
+pub fn bind_error() -> Option<String> {
+    BIND_ERR.lock().unwrap().clone()
+}
+
 pub fn connected() -> bool {
     peer().is_some()
 }
 
 /// Hand one frame of the Windows microphone to the driver.
 pub fn send_pcm(pcm_le: &[u8], scratch: &mut Vec<u8>) {
-    let Some(l) = LINK.get().and_then(|l| l.as_ref()) else { return };
+    let Some(l) = link() else { return };
     let to = l.peer.lock().unwrap().map(|(a, _, _)| a);
     let Some(to) = to else { return };
     scratch.clear();
@@ -134,7 +140,7 @@ pub fn name() -> String {
 
 /// For the panel and diagnostics.
 pub fn state_json() -> serde_json::Value {
-    let sent = LINK.get().and_then(|l| l.as_ref()).map(|l| l.sent.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
+    let sent = link().map(|l| l.sent.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
     match peer() {
         Some((_, s)) => serde_json::json!({
             "connected": true, "version": s.version, "running": s.running, "driver_packets": s.packets,

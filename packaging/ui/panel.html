@@ -84,7 +84,8 @@ html.opaque .panel { background: var(--solid); }
 }
 .tabs button svg { width: 13px; height: 13px; flex: none; }
 .tabs button.on { background: var(--card-hi); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.14); }
-.scroll { flex: 1; overflow-y: auto; padding: 0 12px 12px; }
+.scroll { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 0 12px 12px; }
+.kv .v { min-width: 0; overflow-wrap: anywhere; }
 .scroll::-webkit-scrollbar { width: 6px; }
 .scroll::-webkit-scrollbar-thumb { background: var(--faint); border-radius: 3px; }
 
@@ -304,6 +305,10 @@ html:not(.embedded) .sheet { border-radius: 14px; }
           <div id="micdev" style="width:100%;margin-top:6px" hidden>
             <div class="kv"><span data-t="win_mic"></span><div class="v"><select id="micsel" style="max-width:190px"></select></div></div>
             <div class="kv" id="miclvlrow" hidden><span data-t="mic_signal"></span><div class="v"><span id="miclvl" class="sub"></span></div></div>
+            <div class="row stack" id="micblock" hidden>
+              <div class="grow"><span data-t="mic_blocked" style="color:var(--orange)"></span><small data-t="mic_blocked_sub"></small></div>
+              <button class="btn small primary" id="micprivbtn" data-t="mic_blocked_btn"></button>
+            </div>
           </div>
           <div class="row stack" id="micinst" hidden>
             <div class="grow"><span id="mi_title"></span><small id="mi_sub"></small></div>
@@ -571,7 +576,8 @@ const STR = {
     send_off: "The microphone is not set to the Mac (Sound → Microphone → Mac).", send_nomac: "No audio connection from the Mac yet: Windows Firewall may block monkvm (UDP 24812). Allow monkvm on private networks.", send_ok: "{n} packets sent to the Mac.",
     mi_sub: "Lets Mac apps use the Windows microphone. Needs your Mac password once.", mi_pass: "Mac password", mi_s0: "Starting…", mi_s1: "Checking the password…", mi_s2: "Copying the driver…", mi_s3: "Restarting the Mac's sound (a second of silence)…", mi_s4: "Waiting for the microphone to appear…", mi_fail: "Could not install", mi_done: "Virtual microphone ready ✓", mi_done_sub: "Mac apps can now pick the Windows microphone. Try it under Sound test.",
     no_sig: "no signal", drv_old: "A newer virtual microphone is available", drv_old_sub: "Needed for your voice to reach Mac apps. macOS asks for your password once.", update_btn: "Update",
-    win_mic: "Microphone on Windows", default_dev: "Windows default", mic_signal: "Signal reaching the Mac", no_signal: "none — check the microphone on Windows", silent: "arrives but silent — microphone muted, or Windows privacy blocks desktop apps",
+    win_mic: "Microphone on Windows", default_dev: "Windows default", mic_signal: "Signal reaching the Mac", no_signal: "none — check the microphone on Windows", silent: "arrives — quiet right now (talk to see it move)",
+    mic_blocked: "Windows blocks the microphone for apps", mic_blocked_sub: "Turn on \"Let desktop apps access your microphone\" in Windows Settings, or monkvm only sends silence.", mic_blocked_btn: "Open settings",
     updates: "Updates", check_now: "Check", channel: "Channel", channel_sub: "Beta also offers test builds of new changes",
     stable: "Stable", beta: "Beta", other_version: "Install another version", other_version_sub: "Go back to an earlier build at any time. Your settings stay (a copy is saved in backups/).",
     up_to_date: "Up to date", version_l: "Version", test_build: "test build",
@@ -630,7 +636,8 @@ const STR = {
     send_off: "Mikrofon Mac'e yönlendirilmemiş (Ses → Mikrofon → Mac).", send_nomac: "Mac'ten ses bağlantısı gelmiyor: Windows Güvenlik Duvarı monkvm'i engelliyor olabilir (UDP 24812). monkvm'e özel ağlarda izin ver.", send_ok: "Mac'e {n} paket gönderildi.",
     mi_sub: "Mac uygulamalarının Windows mikrofonunu kullanabilmesi için. Mac şifren bir kez gerekir.", mi_pass: "Mac şifren", mi_s0: "Başlıyor…", mi_s1: "Şifre doğrulanıyor…", mi_s2: "Sürücü kopyalanıyor…", mi_s3: "Mac'in ses sistemi yeniden başlatılıyor (bir saniyelik sessizlik)…", mi_s4: "Mikrofonun görünmesi bekleniyor…", mi_fail: "Kurulamadı", mi_done: "Sanal mikrofon hazır ✓", mi_done_sub: "Mac uygulamaları artık Windows mikrofonunu seçebilir. Ses testi'nden deneyebilirsin.",
     no_sig: "sinyal yok", drv_old: "Sanal mikrofonun yeni sürümü var", drv_old_sub: "Sesinin Mac uygulamalarına ulaşması için gerekli. Mac şifren bir kez sorulur.", update_btn: "Güncelle",
-    win_mic: "Windows'taki mikrofon", default_dev: "Windows varsayılanı", mic_signal: "Mac'e gelen sinyal", no_signal: "yok — Windows'taki mikrofonu kontrol et", silent: "geliyor ama sessiz — mikrofon kapalı ya da Windows gizlilik ayarı masaüstü uygulamalarını engelliyor",
+    win_mic: "Windows'taki mikrofon", default_dev: "Windows varsayılanı", mic_signal: "Mac'e gelen sinyal", no_signal: "yok — Windows'taki mikrofonu kontrol et", silent: "geliyor — şu an sessiz (konuşunca hareket eder)",
+    mic_blocked: "Windows mikrofonu uygulamalara kapatmış", mic_blocked_sub: "Windows Ayarları'nda \"Masaüstü uygulamalarının mikrofonunuza erişmesine izin ver\"i aç, yoksa monkvm Mac'e sadece sessizlik gönderir.", mic_blocked_btn: "Ayarları aç",
     updates: "Güncellemeler", check_now: "Denetle", channel: "Kanal", channel_sub: "Beta, yeni değişikliklerin test sürümlerini de getirir",
     stable: "Kararlı", beta: "Beta", other_version: "Başka bir sürüm kur", other_version_sub: "İstediğin an eski bir sürüme dönebilirsin. Ayarların kalır (bir kopyası backups/ klasörüne kaydedilir).",
     up_to_date: "Güncel", version_l: "Sürüm", test_build: "test sürümü",
@@ -768,6 +775,8 @@ function renderHome(here, mons) {
   });
   $("micsel").onchange = () => send({ cmd: "audio_input", name: $("micsel").value });
   $("miclvlrow").hidden = !A.mic_here;
+  $("micblock").hidden = !(A.mic_blocked && A.mic === "mac" && S.connected);
+  $("micprivbtn").onclick = () => send({ cmd: "mic_privacy" });
   if (A.mic_here) {
     const lv = A.mic_level;
     $("miclvl").textContent = lv == null ? t("no_signal") : lv === 0 ? t("silent") : "▮".repeat(Math.max(1, Math.round(lv / 20))) + "▯".repeat(5 - Math.max(1, Math.round(lv / 20)));

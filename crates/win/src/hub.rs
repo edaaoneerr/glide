@@ -613,6 +613,7 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
             "output": cfg.audio.output, "mic": cfg.audio.mic, "note": shared.audio_note.lock().unwrap().clone(),
             "win_input": cfg.audio.win_input_device, "win_inputs": crate::audio::inputs_json(),
             "win_output": cfg.audio.win_output_device, "win_outputs": crate::audio::outputs_json(),
+            "mic_blocked": crate::autostart::mic_blocked(),
         },
         "hotkeys": hotkeys,
         "autostart": crate::autostart::enabled(),
@@ -894,6 +895,7 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
             }
         }
         "open_config" => crate::tray::open_path(&shared.cfg_path.to_string_lossy()),
+        "mic_privacy" => crate::tray::open_path("ms-settings:privacy-microphone"),
         "open_logs" => {
             if let Some(p) = monkvm_core::logger::path() {
                 crate::tray::open_path(&p.to_string_lossy());
