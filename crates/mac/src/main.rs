@@ -79,6 +79,26 @@ pub fn diag() -> String {
     for d in displays::enumerate() {
         let _ = writeln!(s, "display {} id {} {:?} scale {} builtin {}", d.os.key, d.id, d.os.rect, d.os.scale, d.os.builtin);
     }
+    unsafe {
+        let e = ffi::CGEventCreate(std::ptr::null_mut());
+        let p = ffi::CGEventGetLocation(e);
+        ffi::CFRelease(e as _);
+        let _ = writeln!(s, "cursor at ({:.1},{:.1}) visible(CGCursorIsVisible) {}", p.x, p.y, ffi::CGCursorIsVisible());
+    }
+    let _ = writeln!(s, "{}", inject::diag_state());
+    if let Some(a) = agent::try_get() {
+        if let Ok(inj) = a.inj.try_lock() {
+            let _ = writeln!(s, "injector: active {} visible {:?} park {:?}", inj.active, inj.visible, inj.park);
+        }
+        let log = a.dir.join("log.txt");
+        if let Ok(t) = std::fs::read_to_string(&log) {
+            let lines: Vec<&str> = t.lines().collect();
+            let _ = writeln!(s, "--- last log lines ---");
+            for l in &lines[lines.len().saturating_sub(80)..] {
+                let _ = writeln!(s, "{l}");
+            }
+        }
+    }
     s
 }
 

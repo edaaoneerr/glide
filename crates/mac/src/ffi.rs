@@ -102,6 +102,7 @@ extern "C" {
     pub fn CGMainDisplayID() -> CGDirectDisplayID;
     pub fn CGDisplayShowCursor(d: CGDirectDisplayID) -> i32;
     pub fn CGDisplayHideCursor(d: CGDirectDisplayID) -> i32;
+    pub fn CGCursorIsVisible() -> u32;
     pub fn CGDisplayRegisterReconfigurationCallback(cb: CGDisplayReconfigurationCallBack, user: *mut c_void) -> i32;
     pub fn CGWarpMouseCursorPosition(p: CGPoint) -> i32;
     pub fn CGBeginDisplayConfiguration(config: *mut *mut c_void) -> i32;

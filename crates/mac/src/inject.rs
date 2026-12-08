@@ -49,6 +49,11 @@ pub fn hide_cursor() {
 
 /// Windows has control and the Mac cursor was put away (parked or hidden);
 /// cleared when the Mac's own mouse moves it.
+pub fn diag_state() -> String {
+    use std::sync::atomic::Ordering;
+    format!("cursor hidden by monkvm {}  parked {}", CURSOR_HIDDEN.load(Ordering::Relaxed), PARKED.load(Ordering::Relaxed))
+}
+
 pub static PARKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PARKED_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 

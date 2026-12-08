@@ -115,6 +115,16 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
             detect_sources(&shared, false);
         }
 
+        // Diagnostics on request (support/testing): creating diag.request in
+        // the config folder writes diag.txt here and diag-mac.txt from the Mac.
+        let req = shared.dir.join("diag.request");
+        if req.exists() {
+            let _ = std::fs::remove_file(&req);
+            crate::diag::write_report(&shared);
+            shared.send(HostMsg::DiagRequest);
+            info!("diagnostics requested");
+        }
+
         // Heartbeat
         if shared.connected() {
             if ping_sent.map_or(true, |(_, t)| t.elapsed() >= hb) {
@@ -871,6 +881,7 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
             }
         }
         "diag" => {
+            shared.send(HostMsg::DiagRequest);
             let p = crate::diag::write_report(shared);
             crate::tray::open_path(&p.to_string_lossy());
         }

@@ -41,6 +41,10 @@ pub struct Agent {
 
 static AGENT: OnceLock<Arc<Agent>> = OnceLock::new();
 
+pub fn try_get() -> Option<&'static Arc<Agent>> {
+    AGENT.get()
+}
+
 pub fn get() -> &'static Arc<Agent> {
     AGENT.get().expect("agent")
 }
