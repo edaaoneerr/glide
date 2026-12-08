@@ -595,6 +595,7 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
         "prefs": monkvm_core::prefs::load(&shared.dir),
         "power": { "mode": cfg.power.mode, "minutes": cfg.power.minutes },
         "mac_input": cfg.input.mac_input_to_windows,
+        "tray_pinned": crate::autostart::tray_pinned(),
     })
 }
 
@@ -833,6 +834,12 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
             }
         }
         "audio_tone" => crate::audiotest::tone(shared),
+        "tray_pin" => {
+            if let Err(e) = crate::autostart::set_tray_pinned(v["on"].as_bool().unwrap_or(true)) {
+                warn!("tray pin: {e}");
+            }
+            shared.tray_refresh();
+        }
         "copy_key" => {
             let k = shared.cfg.read().unwrap().network.key.clone();
             crate::tray::set_clipboard(&k);

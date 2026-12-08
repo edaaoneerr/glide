@@ -305,9 +305,18 @@ html:not(.embedded) .sheet { border-radius: 14px; }
             <div class="kv"><span data-t="win_mic"></span><div class="v"><select id="micsel" style="max-width:190px"></select></div></div>
             <div class="kv" id="miclvlrow" hidden><span data-t="mic_signal"></span><div class="v"><span id="miclvl" class="sub"></span></div></div>
           </div>
-          <div class="row" id="micinst" hidden>
-            <div class="grow"><span data-t="mic_missing"></span><small data-t="mic_missing_sub"></small></div>
-            <button class="btn small primary" id="micbtn" data-t="install"></button>
+          <div class="row stack" id="micinst" hidden>
+            <div class="grow"><span id="mi_title"></span><small id="mi_sub"></small></div>
+            <button class="btn small primary" id="micbtn"></button>
+            <div id="mi_pw" style="display:flex;gap:6px;width:100%;margin-top:8px" hidden>
+              <input type="password" class="grow" id="mi_pass" autocomplete="off" style="flex:1">
+              <button class="btn small primary" id="mi_go"></button>
+            </div>
+            <div id="mi_prog" style="width:100%;margin-top:8px" hidden>
+              <div class="meter" id="mi_bar"></div>
+              <div class="sub" id="mi_step" style="margin-top:4px"></div>
+            </div>
+            <div class="note" id="mi_err" style="width:100%;color:var(--red)" hidden></div>
           </div>
           <div class="note" id="anote" hidden></div>
         </div>
@@ -400,6 +409,11 @@ html:not(.embedded) .sheet { border-radius: 14px; }
           <div class="ico" style="background:#34c759"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"/></svg></div>
           <div class="grow"><span data-t="autostart"></span><small data-t="autostart_sub"></small></div>
           <button class="tg" id="autotg"></button>
+        </div>
+        <div class="row" id="pinrow" hidden>
+          <div class="ico" style="background:#5e5ce6"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5M8 3h8l-1 6 3 4H6l3-4z"/></svg></div>
+          <div class="grow"><span data-t="pin"></span><small data-t="pin_sub"></small></div>
+          <button class="tg" id="pintg"></button>
         </div>
         <div class="row" id="macinrow">
           <div class="ico" style="background:#0a84ff"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 7v4"/></svg></div>
@@ -541,6 +555,7 @@ const STR = {
     main: "main", unknown: "?",
     l_show: "{m} monitor → {c}", l_toggle: "{m} monitor → the other computer (Windows ⇄ Mac)", l_kbm: "Keyboard and mouse go to {c}",
     l_dyn: "Keyboard and mouse follow the monitor under the cursor", l_audio: "Headset sound: {c}", l_audio_t: "Headset sound switches",
+    pin: "Always show on the taskbar", pin_sub: "The monkvm icon stays next to the clock instead of under the ^ arrow",
     macin: "Mac's own mouse and keyboard cross to Windows", macin_sub: "Push the Mac's trackpad, mouse or keyboard cursor past the edge toward a monitor that shows Windows and they drive Windows. Touching the Windows mouse or coming back ends it.",
     power: "Turn monitors off together", power_sub: "When you are away, both computers turn their displays off, so a monitor wired to both really goes dark (good for OLED). Any input wakes both.",
     power_off: "Off", power_win: "Windows timer", power_custom: "Custom", power_after: "After this long without input on either computer", min: "min",
@@ -551,6 +566,7 @@ const STR = {
     t_tone: "Play a test sound", t_tone_sub_win: "On the selected device (your headset)", t_tone_sub_mac: "On the selected Mac output; reaches the headset when the Mac's sound goes there", t_play: "Play", t_close: "Close test",
     t_default: "Default", k_builtin: "Built-in", k_virtual: "Virtual", k_usb: "USB", k_bluetooth: "Bluetooth", k_continuity: "Continuity", k_airplay: "AirPlay", k_display: "Display", k_other: "",
     send_off: "The microphone is not set to the Mac (Sound → Microphone → Mac).", send_nomac: "No audio connection from the Mac yet: Windows Firewall may block monkvm (UDP 24812). Allow monkvm on private networks.", send_ok: "{n} packets sent to the Mac.",
+    mi_sub: "Shows up as \"monkvm Mikrofon\". Needs your Mac password once.", mi_pass: "Mac password", mi_s0: "Starting…", mi_s1: "Checking the password…", mi_s2: "Copying the driver…", mi_s3: "Restarting the Mac's sound (a second of silence)…", mi_s4: "Waiting for \"monkvm Mikrofon\" to appear…", mi_fail: "Could not install", mi_done: "Virtual microphone ready ✓", mi_done_sub: "\"monkvm Mikrofon\" is installed. Try it under Sound test.",
     no_sig: "no signal", drv_old: "A newer virtual microphone is available", drv_old_sub: "Needed for your voice to reach Mac apps. macOS asks for your password once.", update_btn: "Update",
     win_mic: "Microphone on Windows", default_dev: "Windows default", mic_signal: "Signal reaching the Mac", no_signal: "none — check the microphone on Windows", silent: "arrives but silent — microphone muted, or Windows privacy blocks desktop apps",
     updates: "Updates", check_now: "Check", channel: "Channel", channel_sub: "Beta also offers test builds of new changes",
@@ -597,6 +613,7 @@ const STR = {
     main: "ana", unknown: "?",
     l_show: "{m} monitörü → {c}", l_toggle: "{m} monitörü → öbür bilgisayara geçer (Windows ⇄ Mac)", l_kbm: "Klavye ve fare → {c}",
     l_dyn: "Klavye ve fare, imlecin olduğu monitörü takip eder", l_audio: "Kulaklık sesi: {c}", l_audio_t: "Kulaklık sesi değişir",
+    pin: "Görev çubuğunda hep göster", pin_sub: "monkvm simgesi ^ okunun altına gizlenmez, saatin yanında durur",
     macin: "Mac'in kendi faresi ve klavyesi Windows'a geçsin", macin_sub: "Mac'in trackpad'i, faresi ya da klavyesi, imleci Windows'u gösteren monitöre doğru kenardan itince Windows'u kullanır. Windows faresine dokununca ya da geri dönünce biter.",
     power: "Monitörleri birlikte kapat", power_sub: "Uzaktayken iki bilgisayar da ekranlarını kapatır; iki bilgisayara bağlı monitör de gerçekten kararır (OLED için iyi). Herhangi bir girdi ikisini de uyandırır.",
     power_off: "Kapalı", power_win: "Windows süresi", power_custom: "Özel", power_after: "İki bilgisayarda da bu kadar süre girdi olmazsa", min: "dk",
@@ -607,6 +624,7 @@ const STR = {
     t_tone: "Test sesi çal", t_tone_sub_win: "Seçili cihazda (kulaklığın)", t_tone_sub_mac: "Seçili Mac çıkışında; Mac sesi kulaklığa gidiyorsa kulaklıkta duyulur", t_play: "Çal", t_close: "Testi kapat",
     t_default: "Varsayılan", k_builtin: "Dahili", k_virtual: "Sanal", k_usb: "USB", k_bluetooth: "Bluetooth", k_continuity: "Süreklilik", k_airplay: "AirPlay", k_display: "Ekran", k_other: "",
     send_off: "Mikrofon Mac'e yönlendirilmemiş (Ses → Mikrofon → Mac).", send_nomac: "Mac'ten ses bağlantısı gelmiyor: Windows Güvenlik Duvarı monkvm'i engelliyor olabilir (UDP 24812). monkvm'e özel ağlarda izin ver.", send_ok: "Mac'e {n} paket gönderildi.",
+    mi_sub: "Mac'te \"monkvm Mikrofon\" olarak görünür. Mac şifren bir kez gerekir.", mi_pass: "Mac şifren", mi_s0: "Başlıyor…", mi_s1: "Şifre doğrulanıyor…", mi_s2: "Sürücü kopyalanıyor…", mi_s3: "Mac'in ses sistemi yeniden başlatılıyor (bir saniyelik sessizlik)…", mi_s4: "\"monkvm Mikrofon\"un görünmesi bekleniyor…", mi_fail: "Kurulamadı", mi_done: "Sanal mikrofon hazır ✓", mi_done_sub: "\"monkvm Mikrofon\" kuruldu. Ses testi'nden deneyebilirsin.",
     no_sig: "sinyal yok", drv_old: "Sanal mikrofonun yeni sürümü var", drv_old_sub: "Sesinin Mac uygulamalarına ulaşması için gerekli. Mac şifren bir kez sorulur.", update_btn: "Güncelle",
     win_mic: "Windows'taki mikrofon", default_dev: "Windows varsayılanı", mic_signal: "Mac'e gelen sinyal", no_signal: "yok — Windows'taki mikrofonu kontrol et", silent: "geliyor ama sessiz — mikrofon kapalı ya da Windows gizlilik ayarı masaüstü uygulamalarını engelliyor",
     updates: "Güncellemeler", check_now: "Denetle", channel: "Kanal", channel_sub: "Beta, yeni değişikliklerin test sürümlerini de getirir",
@@ -632,6 +650,7 @@ let TAB = "home";
 let recording = -1;
 let openHk = -1;
 let drag = null;
+let MICPW = false;
 const sigs = {};
 // Rebuild a block only when its data changed and the person is not using it
 // (the state arrives every second while the panel is open).
@@ -751,11 +770,27 @@ function renderHome(here, mons) {
     $("miclvl").style.color = lv ? "var(--green)" : "var(--orange)";
   }
   const drvOld = S.mic_driver_state === "outdated";
-  $("micinst").hidden = !(here === "mac" && (S.mic_driver === false || drvOld));
-  $("micinst").querySelector("span").textContent = t(drvOld ? "drv_old" : "mic_missing");
-  $("micinst").querySelector("small").textContent = t(drvOld ? "drv_old_sub" : "mic_missing_sub");
+  const MI = S.mic_install || {};
+  const busy = MI.step != null && !MI.done && !MI.error;
+  $("micinst").hidden = !(here === "mac" && (S.mic_driver === false || drvOld || busy || MI.error || MI.done));
+  $("mi_title").textContent = MI.done ? t("mi_done") : t(drvOld ? "drv_old" : "mic_missing");
+  $("mi_sub").textContent = MI.done ? t("mi_done_sub") : t(drvOld ? "drv_old_sub" : "mi_sub");
+  $("micbtn").hidden = busy || MI.done || MICPW;
   $("micbtn").textContent = t(drvOld ? "update_btn" : "install");
-  $("micbtn").onclick = () => send({ cmd: "install_mic" });
+  $("micbtn").onclick = () => { MICPW = true; render(); setTimeout(() => $("mi_pass").focus(), 30); };
+  $("mi_pw").hidden = !MICPW || busy;
+  $("mi_pass").placeholder = t("mi_pass");
+  $("mi_go").textContent = t(drvOld ? "update_btn" : "install");
+  const go = () => { const pw = $("mi_pass").value; if (!pw) return; $("mi_pass").value = ""; MICPW = false; send({ cmd: "install_mic", password: pw }); };
+  $("mi_go").onclick = go;
+  $("mi_pass").onkeydown = (e) => { if (e.key === "Enter") go(); if (e.key === "Escape") { MICPW = false; render(); } };
+  $("mi_prog").hidden = !busy;
+  if (busy) {
+    meter($("mi_bar"), (MI.step / (MI.total || 4)) * 62.5);
+    $("mi_step").textContent = `${MI.step}/${MI.total || 4} · ` + t(["mi_s0", "mi_s1", "mi_s2", "mi_s3", "mi_s4"][MI.step] || "mi_s0");
+  }
+  $("mi_err").hidden = !MI.error;
+  $("mi_err").textContent = MI.error ? t("mi_fail") + ": " + MI.error : "";
   renderTest(here);
   $("anote").hidden = !A.note;
   $("anote").textContent = A.note || "";
@@ -1002,6 +1037,9 @@ function renderSettings(here) {
   seg($("themeseg"), P.theme || "", true, (v) => { S.prefs = Object.assign({}, P, { theme: v }); send({ cmd: "ui_pref", theme: v }); render(); });
   $("autotg").classList.toggle("on", !!S.autostart);
   $("autotg").onclick = () => send({ cmd: "autostart" });
+  $("pinrow").hidden = here !== "win" || S.tray_pinned == null;
+  $("pintg").classList.toggle("on", !!S.tray_pinned);
+  $("pintg").onclick = () => { S.tray_pinned = !S.tray_pinned; send({ cmd: "tray_pin", on: S.tray_pinned }); render(); };
   $("macinrow").hidden = S.mac_input == null || (here === "mac" && !S.connected);
   $("macintg").classList.toggle("on", !!S.mac_input);
   $("macintg").onclick = () => { S.mac_input = !S.mac_input; send({ cmd: "mac_input", on: S.mac_input }); render(); };

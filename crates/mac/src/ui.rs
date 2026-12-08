@@ -139,17 +139,8 @@ unsafe extern "C" fn menu_needs_update(_this: Id, _cmd: Sel, menu: Id) {
     if !accessibility_ok(false) {
         add_item(menu, pick(tr, "⚠ Accessibility permission needed", "⚠ Erişilebilirlik izni gerekli"), TAG_PERMS, true, false);
     }
+    // Everything else lives in the panel (left click).
     add_sep(menu);
-    for (i, (label, _, _)) in st.hotkeys.iter().enumerate() {
-        add_item(menu, label, TAG_HOTKEY0 + i as isize, st.connected, false);
-    }
-    add_sep(menu);
-    add_item(menu, pick(tr, "Play Mac sound in the headset", "Mac sesini kulaklıkta çal"), TAG_AUDIO_OUT, st.connected, st.audio.out_to_mac);
-    add_item(menu, pick(tr, "Use the headset microphone on the Mac", "Kulaklık mikrofonunu Mac'te kullan"), TAG_AUDIO_MIC, st.connected, st.audio.mic_to_mac);
-    add_sep(menu);
-    add_item(menu, pick(tr, "Open config file", "Ayar dosyasını aç"), TAG_CONFIG, true, false);
-    add_item(menu, pick(tr, "Open logs", "Kayıtları aç"), TAG_LOGS, true, false);
-    add_item(menu, pick(tr, "Check permissions", "İzinleri kontrol et"), TAG_PERMS, true, false);
     add_item(menu, pick(tr, "Start at login", "Oturum açılışında başlat"), TAG_LOGIN, true, crate::login_item_enabled());
     add_sep(menu);
     add_item(menu, pick(tr, "Quit", "Çıkış"), TAG_QUIT, true, false);
@@ -296,8 +287,10 @@ unsafe extern "C" fn tap_cb(_p: *mut c_void, ty: u32, e: CGEventRef, _user: *mut
         return e;
     }
     let ours = CGEventGetIntegerValueField(e, kCGEventSourceUserData) == crate::reverse::MAGIC;
-    if !ours && crate::inject::cursor_hidden() {
-        // The Mac's own mouse moved while Windows has control: show it.
+    if !ours && (ty == 5 || ty == 6) && crate::inject::parked_a_while() {
+        // The Mac's own mouse moved while Windows has control: show it,
+        // and leave it where the person put it.
+        crate::inject::PARKED.store(false, std::sync::atomic::Ordering::Relaxed);
         crate::inject::show_cursor();
     }
     let p = CGEventGetLocation(e);

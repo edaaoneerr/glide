@@ -43,6 +43,7 @@ const ID_QUIT: usize = 108;
 const ID_AUDIO_OUT: usize = 109;
 const ID_AUDIO_MIC: usize = 110;
 const ID_PANEL: usize = 111;
+const ID_PIN: usize = 112;
 const ID_HOTKEY0: usize = 200;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -185,28 +186,13 @@ unsafe fn menu(hwnd: HWND) {
         let rtt = sh.stats.last_rtt_us.load(Ordering::Relaxed);
         add(0, &format!("{p}  RTT {:.2} ms", rtt as f64 / 1000.0), MF_GRAYED);
     }
+    // Everything else lives in the panel (left click): only status,
+    // start-up options and Quit here.
     AppendMenuW(m, MF_SEPARATOR, 0, null());
-    for (i, b) in sh.bindings.read().unwrap().iter().enumerate() {
-        let desc = describe(sh, &b.action);
-        add(ID_HOTKEY0 + i, &format!("{}\t{}", desc, b.action.label), 0);
-    }
-    AppendMenuW(m, MF_SEPARATOR, 0, null());
-    {
-        let a = sh.cfg.read().unwrap().audio.clone();
-        let flags = if sh.connected() { 0 } else { MF_GRAYED };
-        add(ID_AUDIO_OUT, pick(tr, "Play Mac sound in the headset", "Kulaklıkta Mac sesini çal"), flags | if a.output != "win" { MF_CHECKED } else { 0 });
-        add(ID_AUDIO_MIC, pick(tr, "Give the microphone to the Mac", "Mikrofonu Mac'e ver"), flags | if a.mic == "mac" { MF_CHECKED } else { 0 });
-    }
-    AppendMenuW(m, MF_SEPARATOR, 0, null());
-    add(ID_PANEL, pick(tr, "Open panel", "Paneli aç"), 0);
-    add(ID_DETECT, pick(tr, "Read monitor inputs", "Monitör girişlerini algıla"), 0);
-    add(ID_EDITOR, pick(tr, "Edit physical layout (browser)…", "Fiziksel yerleşimi düzenle (tarayıcı)…"), 0);
-    add(ID_CONFIG, pick(tr, "Open config file", "Ayar dosyasını aç"), 0);
-    add(ID_RELOAD, pick(tr, "Reload config", "Ayarları yeniden yükle"), 0);
-    add(ID_COPYKEY, pick(tr, "Copy pairing key", "Eşleştirme anahtarını kopyala"), 0);
-    add(ID_DIAG, pick(tr, "Diagnostics report", "Teşhis raporu oluştur"), 0);
-    add(ID_LOGS, pick(tr, "Open logs", "Kayıtları aç"), 0);
     add(ID_AUTOSTART, pick(tr, "Start with Windows", "Windows açılışında başlat"), if crate::autostart::enabled() { MF_CHECKED } else { 0 });
+    if let Some(pinned) = crate::autostart::tray_pinned() {
+        add(ID_PIN, pick(tr, "Always show on the taskbar", "Görev çubuğunda hep göster"), if pinned { MF_CHECKED } else { 0 });
+    }
     AppendMenuW(m, MF_SEPARATOR, 0, null());
     add(ID_QUIT, pick(tr, "Quit", "Çıkış"), 0);
     let mut p = POINT { x: 0, y: 0 };
@@ -252,6 +238,12 @@ fn on_command(sh: &Arc<Shared>, id: usize) {
     match id {
         0 => {}
         ID_PANEL => crate::panel::show(sh),
+        ID_PIN => {
+            let on = !crate::autostart::tray_pinned().unwrap_or(false);
+            if let Err(e) = crate::autostart::set_tray_pinned(on) {
+                warn!("tray pin: {e}");
+            }
+        }
         ID_DETECT => sh.event(Event::DetectSources),
         ID_EDITOR => crate::editor::open(sh),
         ID_CONFIG => open_path(&sh.cfg_path.to_string_lossy()),

@@ -97,7 +97,11 @@ pub fn refresh_displays(send_now: bool) {
     }
     let ds: Vec<_> = displays::enumerate().into_iter().map(|d| d.os).collect();
     info!("displays: {}", ds.iter().map(|d| format!("{} {:?}", d.key, d.rect)).collect::<Vec<_>>().join(", "));
-    a.inj.lock().unwrap().displays = ds.clone();
+    {
+        let mut inj = a.inj.lock().unwrap();
+        inj.displays = ds.clone();
+        inj.repark();
+    }
     update_confine();
     if send_now {
         send(AgentMsg::Displays { displays: ds });
@@ -319,6 +323,7 @@ fn handle(m: HostMsg) {
                 let mut inj = a.inj.lock().unwrap();
                 inj.visible = keys;
                 inj.park = park;
+                inj.repark();
             }
             update_confine();
             crate::winmove::after_visible_change();

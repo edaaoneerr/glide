@@ -329,38 +329,95 @@ pub fn mic_driver_installed() -> bool {
     std::path::Path::new(MIC_DRIVER_PATH).exists()
 }
 
-/// Copy the bundled driver into the system (one administrator prompt) and
-/// restart Core Audio so it appears.  Runs off the main thread.
-pub fn install_mic_driver(done: impl FnOnce(Result<(), String>) + Send + 'static) {
-    std::thread::spawn(move || {
-        let exe = std::env::current_exe().unwrap_or_default();
-        let res = exe.parent().and_then(|p| p.parent()).map(|c| c.join("Resources/monkvmMic.driver"));
-        let Some(src) = res.filter(|p| p.exists()) else {
-            return done(Err("sürücü bu sürümde yok".into()));
-        };
-        let q = |p: &str| p.replace('\'', "'\\''");
-        let script = format!(
-            "mkdir -p /Library/Audio/Plug-Ins/HAL && rm -rf '{dst}' && cp -R '{src}' '{dst}' && chown -R root:wheel '{dst}' && (launchctl kickstart -k system/com.apple.audio.coreaudiod || killall coreaudiod)",
-            dst = MIC_DRIVER_PATH,
-            src = q(&src.to_string_lossy())
-        );
-        let apple = format!(
-            "do shell script \"{}\" with administrator privileges with prompt \"monkvm, Windows'taki mikrofonu Mac'te kullanabilmek için sanal mikrofon kuracak.\"",
-            script.replace('\\', "\\\\").replace('"', "\\\"")
-        );
-        let out = std::process::Command::new("osascript").args(["-e", &apple]).output();
-        match out {
-            Ok(o) if o.status.success() => {
-                info!("mic driver installed");
-                std::thread::sleep(Duration::from_secs(2));
-                if let Some((r, k, p, b, m)) = LAST.lock().unwrap().clone() {
-                    apply(r, &k, p, b, &m);
-                }
-                done(Ok(()))
+/// Run `sudo` with the password on stdin (the password is typed in the
+/// panel: macOS' own password window opens on the main display, which may be
+/// a monitor showing Windows, so it looked stuck).  None = timed out.
+fn sudo(password: &str, args: &[&str], timeout: Duration) -> Option<std::process::Output> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("/usr/bin/sudo")
+        .args(["-S", "-p", ""])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    if let Some(mut i) = child.stdin.take() {
+        let _ = i.write_all(format!("{password}\n").as_bytes());
+    }
+    let t0 = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) if t0.elapsed() < timeout => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
             }
-            Ok(o) => done(Err(String::from_utf8_lossy(&o.stderr).trim().to_string())),
-            Err(e) => done(Err(e.to_string())),
         }
+    }
+}
+
+/// Install (or update) the bundled driver: 4 steps, reported through
+/// `step(n, total)`; any failure or timeout ends with Err and a reason.
+pub fn install_mic_driver(
+    password: String,
+    step: impl Fn(u32) + Send + 'static,
+    done: impl FnOnce(Result<(), String>) + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        let tr = crate::ui::turkish();
+        let pick = |en: &str, trs: &str| monkvm_core::prefs::pick(tr, en, trs).to_string();
+        let r = (|| -> Result<(), String> {
+            let exe = std::env::current_exe().unwrap_or_default();
+            let res = exe.parent().and_then(|p| p.parent()).map(|c| c.join("Resources/monkvmMic.driver"));
+            let Some(src) = res.filter(|p| p.exists()) else {
+                return Err(pick("this build has no driver", "sürücü bu sürümde yok"));
+            };
+            // 1. password
+            step(1);
+            let o = sudo(&password, &["-k", "-v"], Duration::from_secs(20)).ok_or_else(|| pick("timed out", "zaman aşımı"))?;
+            if !o.status.success() {
+                return Err(pick("wrong password (or this user is not an administrator)", "şifre yanlış (ya da bu kullanıcı yönetici değil)"));
+            }
+            // 2. copy
+            step(2);
+            let src = src.to_string_lossy().to_string();
+            let script = format!(
+                "mkdir -p /Library/Audio/Plug-Ins/HAL && rm -rf '{dst}' && cp -R '{src}' '{dst}' && chown -R root:wheel '{dst}'",
+                dst = MIC_DRIVER_PATH,
+                src = src.replace('\'', "'\\''")
+            );
+            let o = sudo(&password, &["/bin/sh", "-c", &script], Duration::from_secs(30)).ok_or_else(|| pick("copying timed out", "kopyalama zaman aşımına uğradı"))?;
+            if !o.status.success() {
+                return Err(format!("{}: {}", pick("copy failed", "kopyalanamadı"), String::from_utf8_lossy(&o.stderr).trim()));
+            }
+            // 3. restart Core Audio (the sound stops for a second)
+            step(3);
+            let _ = sudo(&password, &["/usr/bin/killall", "coreaudiod"], Duration::from_secs(15));
+            // 4. wait for the device
+            step(4);
+            for _ in 0..40 {
+                std::thread::sleep(Duration::from_millis(250));
+                if unsafe { find_input_device("monkvm") }.is_some() {
+                    return Ok(());
+                }
+            }
+            Err(pick("installed, but macOS does not show \"monkvm Mikrofon\" yet: restart the Mac", "kuruldu ama macOS \"monkvm Mikrofon\"u henüz göstermiyor: Mac'i yeniden başlat"))
+        })();
+        let _ = std::process::Command::new("/usr/bin/sudo").arg("-k").status();
+        match &r {
+            Ok(()) => {
+                info!("mic driver installed");
+                if let Some((rt, k, p, b, m)) = LAST.lock().unwrap().clone() {
+                    apply(rt, &k, p, b, &m);
+                }
+            }
+            Err(e) => warn!("mic driver install: {e}"),
+        }
+        done(r)
     });
 }
 static HOST_IP: Mutex<Option<IpAddr>> = Mutex::new(None);

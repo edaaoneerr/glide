@@ -27,6 +27,8 @@ static CLOSE_GEN: AtomicU64 = AtomicU64::new(0);
 /// Last state JSON from Windows (None = not connected).
 static REMOTE: Mutex<Option<serde_json::Value>> = Mutex::new(None);
 static MIC_NOTE: Mutex<Option<String>> = Mutex::new(None);
+/// Driver installation progress for the panel: {step, total} | {done} | {error}.
+static MIC_INSTALL: Mutex<serde_json::Value> = Mutex::new(serde_json::Value::Null);
 static MANUAL_ERR: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn is_open() -> bool {
@@ -209,6 +211,7 @@ pub unsafe fn render() {
     v["mic_driver"] = (drv != "missing").into();
     v["mic_driver_state"] = drv.into();
     v["mac_audio"] = crate::audio::devices_json();
+    v["mic_install"] = MIC_INSTALL.lock().unwrap().clone();
     v["prefs"] = serde_json::to_value(monkvm_core::prefs::load(&agent::get().dir)).unwrap_or_default();
     v["host"] = agent::get().cfg.network.host.clone().into();
     v["update"] = crate::update::state_json();
@@ -313,15 +316,32 @@ extern "C" fn on_script(_this: Id, _cmd: Sel, _ucc: Id, message: Id) {
                 render();
             }
             "install_mic" => {
-                *MIC_NOTE.lock().unwrap() = Some(monkvm_core::prefs::pick(crate::ui::turkish(), "Installing the virtual microphone…", "Sanal mikrofon kuruluyor…").into());
-                render();
-                crate::audio::install_mic_driver(|r| {
-                    *MIC_NOTE.lock().unwrap() = match r {
-                        Ok(()) => None,
-                        Err(e) => Some(format!("{}: {e}", monkvm_core::prefs::pick(crate::ui::turkish(), "Could not install", "Kurulamadı"))),
-                    };
-                    on_main(Box::new(|| render()));
-                });
+                let pw = v["password"].as_str().unwrap_or("").to_string();
+                if pw.is_empty() || MIC_INSTALL.lock().unwrap()["step"].as_u64().unwrap_or(0) > 0 {
+                    return;
+                }
+                *MIC_INSTALL.lock().unwrap() = serde_json::json!({ "step": 0, "total": 4 });
+                *MIC_NOTE.lock().unwrap() = None;
+                crate::audio::install_mic_driver(
+                    pw,
+                    |n| {
+                        *MIC_INSTALL.lock().unwrap() = serde_json::json!({ "step": n, "total": 4 });
+                        on_main(Box::new(|| render()));
+                    },
+                    |r| {
+                        let ok = r.is_ok();
+                        *MIC_INSTALL.lock().unwrap() = match r {
+                            Ok(()) => serde_json::json!({ "done": true }),
+                            Err(e) => serde_json::json!({ "error": e }),
+                        };
+                        on_main(Box::new(|| render()));
+                        if ok {
+                            std::thread::sleep(std::time::Duration::from_secs(20));
+                            *MIC_INSTALL.lock().unwrap() = serde_json::Value::Null;
+                            on_main(Box::new(|| render()));
+                        }
+                    },
+                );
             }
             "pair_start" => {
                 if let Some(ip) = v["ip"].as_str() {

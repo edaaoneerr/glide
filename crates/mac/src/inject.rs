@@ -18,7 +18,6 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 static CURSOR_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static HIDDEN_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
 /// Hide the Mac cursor although monkvm is a background app (the same
 /// private CoreGraphics connection property other KVMs use).
@@ -27,8 +26,9 @@ pub fn hide_cursor() {
     if CURSOR_HIDDEN.swap(true, Ordering::AcqRel) {
         return;
     }
-    *HIDDEN_AT.lock().unwrap() = Some(Instant::now());
-    unsafe {
+    // AppKit/CoreGraphics cursor calls only take effect reliably on the
+    // main thread (this used to run on the network thread).
+    on_main(Box::new(|| unsafe {
         extern "C" {
             fn dlsym(handle: *mut std::ffi::c_void, name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
         }
@@ -43,23 +43,32 @@ pub fn hide_cursor() {
             setp(c, c, nsstring("SetsCursorInBackground"), yes);
         }
         CGDisplayHideCursor(CGMainDisplayID());
-    }
+        monkvm_core::info!("Mac cursor hidden");
+    }));
+}
+
+/// Windows has control and the Mac cursor was put away (parked or hidden);
+/// cleared when the Mac's own mouse moves it.
+pub static PARKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PARKED_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+/// Parked for more than 300 ms (events we posted just before can still pass
+/// the confine tap; they must not count as the Mac's own mouse).
+pub fn parked_a_while() -> bool {
+    PARKED.load(std::sync::atomic::Ordering::Relaxed)
+        && PARKED_AT.try_lock().ok().and_then(|t| *t).map_or(false, |t| t.elapsed() > Duration::from_millis(300))
 }
 
 /// Show it again (control comes back, or the Mac's own mouse moved).
 pub fn show_cursor() {
     use std::sync::atomic::Ordering;
     if CURSOR_HIDDEN.swap(false, Ordering::AcqRel) {
-        unsafe { CGDisplayShowCursor(CGMainDisplayID()) };
+        on_main(Box::new(|| unsafe {
+            CGDisplayShowCursor(CGMainDisplayID());
+        }));
     }
 }
 
-/// Hidden for a moment already (events we posted just before hiding can
-/// still pass the confine tap; they must not count as the Mac's own mouse).
-pub fn cursor_hidden() -> bool {
-    CURSOR_HIDDEN.load(std::sync::atomic::Ordering::Relaxed)
-        && HIDDEN_AT.try_lock().ok().and_then(|t| *t).map_or(false, |t| t.elapsed() > Duration::from_millis(300))
-}
 
 pub struct Injector {
     src: CGEventSourceRef,
@@ -183,6 +192,7 @@ impl Injector {
 
     pub fn enter(&mut self, x: f64, y: f64) {
         self.active = true;
+        PARKED.store(false, std::sync::atomic::Ordering::Relaxed);
         self.mods.clear();
         self.keys.clear();
         self.buttons = 0;
@@ -201,6 +211,22 @@ impl Injector {
     pub fn leave(&mut self) {
         self.release_all();
         self.active = false;
+        PARKED.store(true, std::sync::atomic::Ordering::Relaxed);
+        *PARKED_AT.lock().unwrap() = Some(Instant::now());
+        self.put_away();
+    }
+
+    /// After a layout change while Windows has control: macOS moves a
+    /// cursor whose display disappeared to the edge of the nearest remaining
+    /// one (the half cursor at the ASUS edge).  Put it away again.
+    pub fn repark(&mut self) {
+        if self.active || !PARKED.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        self.put_away();
+    }
+
+    fn put_away(&mut self) {
         if let Some((x, y)) = self.park {
             // Hide the Mac cursor on a monitor that shows Windows.
             unsafe { CGWarpMouseCursorPosition(CGPoint { x, y }) };
