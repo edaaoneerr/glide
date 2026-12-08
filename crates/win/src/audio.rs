@@ -64,6 +64,9 @@ fn tx() -> &'static Mutex<Sender<Cmd>> {
 
 /// Called on connect and whenever the routes change.  Sends the Mac its
 /// part and (re)starts the local streams.
+/// Frames left of the microphone self-test tone.
+pub static MIC_TONE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 pub fn apply(shared: &Arc<Shared>) {
     let cfg = shared.cfg.read().unwrap().audio.clone();
     let routes = if shared.connected() { cfg.routes() } else { Routes::default() };
@@ -82,6 +85,16 @@ pub fn apply(shared: &Arc<Shared>) {
         buffer_ms: cfg.buffer_ms,
         mic_device: cfg.mac_mic_device.clone(),
     });
+    if routes.mic_to_mac {
+        // The Mac's virtual microphone takes this microphone's name.
+        let (sh, want) = (shared.clone(), cfg.win_input_device.clone());
+        std::thread::spawn(move || {
+            let host = cpal::default_host();
+            if let Some(name) = find_device(&host, &want, true).and_then(|d| d.name().ok()) {
+                sh.send(HostMsg::MicName { name });
+            }
+        });
+    }
     crate::mute::set(routes.out_to_mac && cfg.output == "maconly");
     info!("audio routes: output={} mic={}", cfg.output, cfg.mic);
     let _ = tx().lock().unwrap().send(Cmd::Apply(routes, key, cfg));
@@ -243,6 +256,7 @@ impl Engine {
             let mut acc: Vec<f32> = Vec::new();
             let mut seq = 0u64;
             let mut frame16 = vec![0i16; FRAMES];
+            let mut phase = 0f32;
             let (sock, crypto, mac_addr) = (sock.clone(), crypto.clone(), mac_addr.clone());
             let take = move |inp: &[f32]| {
                 mono.clear();
@@ -254,6 +268,14 @@ impl Engine {
                 while acc.len() >= FRAMES {
                     for (d, s) in frame16.iter_mut().zip(acc.drain(..FRAMES)) {
                         *d = f32_to_i16(s);
+                    }
+                    // Self-test (mictest.request): a 440 Hz tone instead of the voice.
+                    if MIC_TONE.load(Ordering::Relaxed) > 0 {
+                        MIC_TONE.fetch_sub(1, Ordering::Relaxed);
+                        for d in frame16.iter_mut() {
+                            phase = (phase + 440.0 / RATE as f32) % 1.0;
+                            *d = ((phase * std::f32::consts::TAU).sin() * 0.3 * 32767.0) as i16;
+                        }
                     }
                     seq += 1;
                     if let Some(to) = to {

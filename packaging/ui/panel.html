@@ -299,7 +299,7 @@ html:not(.embedded) .sheet { border-radius: 14px; }
           <div class="row stack">
             <div class="ico" style="background:#ff9f0a"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div>
             <div class="grow"><span data-t="mic"></span><small id="micsub"></small></div>
-            <div class="seg" id="amic"><button data-v="win">Windows</button><button data-v="mac">Mac</button></div>
+            <div class="seg" id="amic"><button data-v="win">Windows</button><button data-v="mac" data-t="both"></button></div>
           </div>
           <div id="micdev" style="width:100%;margin-top:6px" hidden>
             <div class="kv"><span data-t="win_mic"></span><div class="v"><select id="micsel" style="max-width:190px"></select></div></div>
@@ -335,6 +335,8 @@ html:not(.embedded) .sheet { border-radius: 14px; }
             <div id="testin">
               <div class="kv"><span data-t="t_level"></span><div class="v meter" id="m_in"></div></div>
               <div class="kv" id="k_recv"><span data-t="t_recv"></span><div class="v meter" id="m_recv"></div></div>
+              <div class="kv" id="k_apps"><span data-t="t_apps"></span><div class="v meter" id="m_apps"></div></div>
+              <div class="sub" id="appsinfo" style="margin:2px 0 4px" hidden></div>
               <div class="kv" id="k_send"><span data-t="t_send"></span><div class="v meter" id="m_send"></div></div>
               <div class="sub" id="sendinfo" style="margin:2px 0 4px"></div>
               <div class="row" id="r_monitor">
@@ -528,8 +530,8 @@ const STR = {
     kbm_now: "Keyboard and mouse", kbm_sub: "Crossing at a screen edge always works",
     audio: "Sound", headset: "Headset sound", both: "Both",
     out_both: "Windows and Mac together", out_maconly: "Only Mac (Windows apps muted)", out_win: "Only Windows",
-    mic: "Microphone", mic_mac: "On the Mac as a virtual microphone", mic_win: "On Windows",
-    mic_missing: "Virtual microphone not installed", mic_missing_sub: "Shows up as \"monkvm Mikrofon\". macOS asks for your password once.", install: "Install",
+    mic: "Microphone", mic_mac: "Works on Windows and on the Mac at the same time. Mac apps see it under the Windows microphone's name.", mic_win: "Only on Windows",
+    mic_missing: "Virtual microphone not installed", mic_missing_sub: "Lets Mac apps use the Windows microphone. macOS asks for your password once.", install: "Install",
     arrangement: "Physical arrangement", arrange_hint: "Drag the monitors so they match your desk. Cursor crossing follows this layout.",
     computers: "Computers", monitors: "Monitors", this_pc: "This PC", not_connected_l: "not connected",
     win_id: "Windows ID", mac_id: "Mac ID", win_input: "Windows input", mac_input: "Mac input",
@@ -559,14 +561,15 @@ const STR = {
     macin: "Mac's own mouse and keyboard cross to Windows", macin_sub: "Push the Mac's trackpad, mouse or keyboard cursor past the edge toward a monitor that shows Windows and they drive Windows. Touching the Windows mouse or coming back ends it.",
     power: "Turn monitors off together", power_sub: "When you are away, both computers turn their displays off, so a monitor wired to both really goes dark (good for OLED). Any input wakes both.",
     power_off: "Off", power_win: "Windows timer", power_custom: "Custom", power_after: "After this long without input on either computer", min: "min",
-    test_t: "Sound test", test_sub_win: "Devices, live microphone level, hear yourself, test sound", test_sub_mac: "Mac devices, microphone level, record and play back, test sound", test_start: "Open",
+    test_t: "Sound test", test_sub_win: "Devices, live microphone level, hear yourself, test sound", test_sub_mac: "Mac devices, live microphone level, hear yourself, test sound", test_start: "Open",
     t_output: "Output", t_input: "Input", t_name: "Name", t_type: "Type", t_level: "Input level", t_recv: "From Windows", t_send: "Sent to the Mac",
-    t_hear: "Hear myself", t_hear_sub: "Plays this microphone on the output selected under Output",
+    t_hear: "Hear myself", t_hear_sub: "Plays this microphone on the output selected under Output (use headphones)",
+    t_apps: "Reaching Mac apps", apps_nodrv: "The virtual microphone is not running: install or update it above.", apps_idle: "Shows a level while an app (or this test with the Windows microphone selected) records from it.",
     t_rec: "Record and play back", t_rec_sub: "3 seconds from the selected input (pick \"monkvm Mikrofon\" to test the whole way from Windows)", t_rec_btn: "Record 3 s", t_recording: "Recording…", t_playing: "Playing…",
     t_tone: "Play a test sound", t_tone_sub_win: "On the selected device (your headset)", t_tone_sub_mac: "On the selected Mac output; reaches the headset when the Mac's sound goes there", t_play: "Play", t_close: "Close test",
     t_default: "Default", k_builtin: "Built-in", k_virtual: "Virtual", k_usb: "USB", k_bluetooth: "Bluetooth", k_continuity: "Continuity", k_airplay: "AirPlay", k_display: "Display", k_other: "",
     send_off: "The microphone is not set to the Mac (Sound → Microphone → Mac).", send_nomac: "No audio connection from the Mac yet: Windows Firewall may block monkvm (UDP 24812). Allow monkvm on private networks.", send_ok: "{n} packets sent to the Mac.",
-    mi_sub: "Shows up as \"monkvm Mikrofon\". Needs your Mac password once.", mi_pass: "Mac password", mi_s0: "Starting…", mi_s1: "Checking the password…", mi_s2: "Copying the driver…", mi_s3: "Restarting the Mac's sound (a second of silence)…", mi_s4: "Waiting for \"monkvm Mikrofon\" to appear…", mi_fail: "Could not install", mi_done: "Virtual microphone ready ✓", mi_done_sub: "\"monkvm Mikrofon\" is installed. Try it under Sound test.",
+    mi_sub: "Lets Mac apps use the Windows microphone. Needs your Mac password once.", mi_pass: "Mac password", mi_s0: "Starting…", mi_s1: "Checking the password…", mi_s2: "Copying the driver…", mi_s3: "Restarting the Mac's sound (a second of silence)…", mi_s4: "Waiting for the microphone to appear…", mi_fail: "Could not install", mi_done: "Virtual microphone ready ✓", mi_done_sub: "Mac apps can now pick the Windows microphone. Try it under Sound test.",
     no_sig: "no signal", drv_old: "A newer virtual microphone is available", drv_old_sub: "Needed for your voice to reach Mac apps. macOS asks for your password once.", update_btn: "Update",
     win_mic: "Microphone on Windows", default_dev: "Windows default", mic_signal: "Signal reaching the Mac", no_signal: "none — check the microphone on Windows", silent: "arrives but silent — microphone muted, or Windows privacy blocks desktop apps",
     updates: "Updates", check_now: "Check", channel: "Channel", channel_sub: "Beta also offers test builds of new changes",
@@ -586,8 +589,8 @@ const STR = {
     kbm_now: "Klavye ve fare", kbm_sub: "Ekran kenarından geçiş her zaman çalışır",
     audio: "Ses", headset: "Kulaklık sesi", both: "İkisi de",
     out_both: "Windows ve Mac sesi birlikte", out_maconly: "Sadece Mac sesi (Windows sesleri kısılır)", out_win: "Sadece Windows sesi",
-    mic: "Mikrofon", mic_mac: "Mac'te sanal mikrofon olarak", mic_win: "Windows'ta",
-    mic_missing: "Sanal mikrofon kurulu değil", mic_missing_sub: "Mac'te \"monkvm Mikrofon\" olarak görünür. Mac şifren bir kez sorulur.", install: "Kur",
+    mic: "Mikrofon", mic_mac: "Windows'ta ve Mac'te aynı anda çalışır. Mac uygulamaları onu Windows'taki mikrofonun adıyla görür.", mic_win: "Sadece Windows'ta",
+    mic_missing: "Sanal mikrofon kurulu değil", mic_missing_sub: "Mac uygulamalarının Windows mikrofonunu kullanabilmesi için. Mac şifren bir kez sorulur.", install: "Kur",
     arrangement: "Fiziksel yerleşim", arrange_hint: "Monitörleri masandaki gibi sürükleyip yerleştir. İmleç geçişi bu düzeni izler.",
     computers: "Bilgisayarlar", monitors: "Monitörler", this_pc: "Bu PC", not_connected_l: "bağlı değil",
     win_id: "Windows kimliği", mac_id: "Mac kimliği", win_input: "Windows girişi", mac_input: "Mac girişi",
@@ -617,14 +620,15 @@ const STR = {
     macin: "Mac'in kendi faresi ve klavyesi Windows'a geçsin", macin_sub: "Mac'in trackpad'i, faresi ya da klavyesi, imleci Windows'u gösteren monitöre doğru kenardan itince Windows'u kullanır. Windows faresine dokununca ya da geri dönünce biter.",
     power: "Monitörleri birlikte kapat", power_sub: "Uzaktayken iki bilgisayar da ekranlarını kapatır; iki bilgisayara bağlı monitör de gerçekten kararır (OLED için iyi). Herhangi bir girdi ikisini de uyandırır.",
     power_off: "Kapalı", power_win: "Windows süresi", power_custom: "Özel", power_after: "İki bilgisayarda da bu kadar süre girdi olmazsa", min: "dk",
-    test_t: "Ses testi", test_sub_win: "Cihazlar, canlı mikrofon seviyesi, kendini dinle, test sesi", test_sub_mac: "Mac cihazları, mikrofon seviyesi, kaydet ve dinlet, test sesi", test_start: "Aç",
+    test_t: "Ses testi", test_sub_win: "Cihazlar, canlı mikrofon seviyesi, kendini dinle, test sesi", test_sub_mac: "Mac cihazları, canlı mikrofon seviyesi, kendini dinle, test sesi", test_start: "Aç",
     t_output: "Çıkış", t_input: "Giriş", t_name: "Ad", t_type: "Tür", t_level: "Giriş seviyesi", t_recv: "Windows'tan gelen", t_send: "Mac'e giden",
-    t_hear: "Kendi sesimi dinle", t_hear_sub: "Bu mikrofonu Çıkış'ta seçili cihazda çalar",
+    t_hear: "Kendi sesimi dinle", t_hear_sub: "Bu mikrofonu Çıkış'ta seçili cihazda çalar (kulaklıkla dene)",
+    t_apps: "Mac uygulamalarına giden", apps_nodrv: "Sanal mikrofon çalışmıyor: yukarıdan kur ya da güncelle.", apps_idle: "Bir uygulama (ya da Giriş'te Windows mikrofonu seçiliyken bu test) ondan kayıt yaparken seviye gösterir.",
     t_rec: "Kaydet ve dinlet", t_rec_sub: "Seçili girişten 3 saniye (Windows'tan Mac'e tüm yolu denemek için \"monkvm Mikrofon\"u seç)", t_rec_btn: "3 sn kaydet", t_recording: "Kaydediliyor…", t_playing: "Çalınıyor…",
     t_tone: "Test sesi çal", t_tone_sub_win: "Seçili cihazda (kulaklığın)", t_tone_sub_mac: "Seçili Mac çıkışında; Mac sesi kulaklığa gidiyorsa kulaklıkta duyulur", t_play: "Çal", t_close: "Testi kapat",
     t_default: "Varsayılan", k_builtin: "Dahili", k_virtual: "Sanal", k_usb: "USB", k_bluetooth: "Bluetooth", k_continuity: "Süreklilik", k_airplay: "AirPlay", k_display: "Ekran", k_other: "",
     send_off: "Mikrofon Mac'e yönlendirilmemiş (Ses → Mikrofon → Mac).", send_nomac: "Mac'ten ses bağlantısı gelmiyor: Windows Güvenlik Duvarı monkvm'i engelliyor olabilir (UDP 24812). monkvm'e özel ağlarda izin ver.", send_ok: "Mac'e {n} paket gönderildi.",
-    mi_sub: "Mac'te \"monkvm Mikrofon\" olarak görünür. Mac şifren bir kez gerekir.", mi_pass: "Mac şifren", mi_s0: "Başlıyor…", mi_s1: "Şifre doğrulanıyor…", mi_s2: "Sürücü kopyalanıyor…", mi_s3: "Mac'in ses sistemi yeniden başlatılıyor (bir saniyelik sessizlik)…", mi_s4: "\"monkvm Mikrofon\"un görünmesi bekleniyor…", mi_fail: "Kurulamadı", mi_done: "Sanal mikrofon hazır ✓", mi_done_sub: "\"monkvm Mikrofon\" kuruldu. Ses testi'nden deneyebilirsin.",
+    mi_sub: "Mac uygulamalarının Windows mikrofonunu kullanabilmesi için. Mac şifren bir kez gerekir.", mi_pass: "Mac şifren", mi_s0: "Başlıyor…", mi_s1: "Şifre doğrulanıyor…", mi_s2: "Sürücü kopyalanıyor…", mi_s3: "Mac'in ses sistemi yeniden başlatılıyor (bir saniyelik sessizlik)…", mi_s4: "Mikrofonun görünmesi bekleniyor…", mi_fail: "Kurulamadı", mi_done: "Sanal mikrofon hazır ✓", mi_done_sub: "Mac uygulamaları artık Windows mikrofonunu seçebilir. Ses testi'nden deneyebilirsin.",
     no_sig: "sinyal yok", drv_old: "Sanal mikrofonun yeni sürümü var", drv_old_sub: "Sesinin Mac uygulamalarına ulaşması için gerekli. Mac şifren bir kez sorulur.", update_btn: "Güncelle",
     win_mic: "Windows'taki mikrofon", default_dev: "Windows varsayılanı", mic_signal: "Mac'e gelen sinyal", no_signal: "yok — Windows'taki mikrofonu kontrol et", silent: "geliyor ama sessiz — mikrofon kapalı ya da Windows gizlilik ayarı masaüstü uygulamalarını engelliyor",
     updates: "Güncellemeler", check_now: "Denetle", channel: "Kanal", channel_sub: "Beta, yeni değişikliklerin test sürümlerini de getirir",
@@ -1193,8 +1197,9 @@ function renderTest(here) {
   $("k_recv").hidden = here !== "mac";
   $("k_send").hidden = here === "mac";
   $("sendinfo").hidden = here === "mac";
-  $("r_monitor").hidden = here === "mac";
-  $("r_record").hidden = here !== "mac";
+  $("k_apps").hidden = here !== "mac";
+  $("r_monitor").hidden = false;
+  $("r_record").hidden = true;
   $("hear").classList.toggle("on", TEST.monitor);
   $("hear").onclick = () => { TEST.monitor = !TEST.monitor; testRenew(); render(); };
   $("recbtn").onclick = () => send({ cmd: "audio_record" });
@@ -1209,6 +1214,12 @@ function onLevel(L) {
     meter($("m_send"), L.sending && L.mac_heard ? L.sending_level : null);
     $("sendinfo").textContent = !L.sending ? t("send_off") : !L.mac_heard ? t("send_nomac") : t("send_ok").replace("{n}", L.sent);
     $("sendinfo").style.color = L.sending && L.mac_heard ? "" : "var(--orange)";
+  }
+  if ("apps" in L) {
+    meter($("m_apps"), L.apps);
+    const ai = $("appsinfo");
+    ai.hidden = L.apps != null;
+    ai.textContent = !L.bridge ? t("apps_nodrv") : t("apps_idle");
   }
   if ("rec" in L) {
     $("recbtn").disabled = L.rec !== 0;

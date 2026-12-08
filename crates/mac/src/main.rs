@@ -19,6 +19,8 @@ mod ffi;
 #[cfg(target_os = "macos")]
 mod inject;
 #[cfg(target_os = "macos")]
+mod micbridge;
+#[cfg(target_os = "macos")]
 mod pairing;
 #[cfg(target_os = "macos")]
 mod panel;
@@ -86,6 +88,10 @@ pub fn diag() -> String {
         let _ = writeln!(s, "cursor at ({:.1},{:.1}) visible(CGCursorIsVisible) {}", p.x, p.y, ffi::CGCursorIsVisible());
     }
     let _ = writeln!(s, "{}", inject::diag_state());
+    let _ = writeln!(s, "mic driver: {} installed, {}", audio::mic_driver_state(), micbridge::state_json());
+    let _ = writeln!(s, "mic name: {:?}  windows mic level now: {:?}", micbridge::name(), audio::mic_level());
+    let _ = writeln!(s, "default input: {}", audio::default_input_name());
+    let _ = writeln!(s, "{}", audio::probe_our_mic(2000));
     if let Some(a) = agent::try_get() {
         if let Ok(inj) = a.inj.try_lock() {
             let _ = writeln!(s, "injector: active {} visible {:?} park {:?}", inj.active, inj.visible, inj.park);

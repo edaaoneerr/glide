@@ -48,6 +48,9 @@ pub enum HostMsg {
     /// The Mac's own mouse/keyboard now drive Windows (`on`): forward them
     /// (RMove ...) and keep them away from the Mac.  (>= 0.1.32)
     Remote { on: bool },
+    /// Name of the Windows microphone sent to the Mac; the Mac's virtual
+    /// microphone shows this name.  (>= 0.1.52)
+    MicName { name: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -123,6 +123,19 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
             let sh = shared.clone();
             std::thread::spawn(move || selftest_cursor(&sh));
         }
+        // Microphone self-test: Windows sends a 440 Hz tone as the microphone
+        // for 4 s; the Mac reads its virtual microphone meanwhile (diag-mac.txt).
+        let mt = shared.dir.join("mictest.request");
+        if mt.exists() {
+            let _ = std::fs::remove_file(&mt);
+            crate::audio::MIC_TONE.store((4 * monkvm_core::audio::RATE / monkvm_core::audio::FRAMES as u32) as u32, Ordering::Relaxed);
+            let sh = shared.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1000));
+                sh.send(HostMsg::DiagRequest);
+            });
+            info!("microphone self-test: tone for 4 s");
+        }
         let req = shared.dir.join("diag.request");
         if req.exists() {
             let _ = std::fs::remove_file(&req);

@@ -182,6 +182,7 @@ pub fn set_network(host: String, key: String) {
 }
 
 pub fn run() {
+    crate::micbridge::start();
     let a = get();
     unsafe {
         pthread_set_qos_class_self_np(0x21, 0); // QOS_CLASS_USER_INTERACTIVE
@@ -363,8 +364,12 @@ fn handle(m: HostMsg) {
             on_main(Box::new(move || crate::ui::register_hotkeys(&list)));
         }
         HostMsg::Status { text } => set_status(|s| s.host_status = text),
-        HostMsg::DiagRequest => send(AgentMsg::Diag { text: crate::diag() }),
+        // Off the message thread: the report records the microphone for 2 s.
+        HostMsg::DiagRequest => {
+            std::thread::spawn(|| send(AgentMsg::Diag { text: crate::diag() }));
+        }
         HostMsg::Power { on, idle_secs } => crate::power::handle(on, idle_secs),
+        HostMsg::MicName { name } => crate::micbridge::set_name(&name),
         HostMsg::Remote { on } => {
             if on {
                 crate::reverse::start();

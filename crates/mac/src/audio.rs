@@ -259,14 +259,21 @@ static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
 static PREV_INPUT: Mutex<Option<AudioObjectID>> = Mutex::new(None);
 const SCOPE_IN: u32 = fourcc(b"inpt");
 
-unsafe fn find_input_device(want: &str) -> Option<AudioObjectID> {
-    let w = want.to_lowercase();
-    devices().into_iter().find(|&d| {
-        let name = get_string(d, b"lnam").unwrap_or_default().to_lowercase();
-        let a = addr(b"slay", SCOPE_IN);
-        let mut n = 0u32;
-        name.contains(&w) && AudioObjectGetPropertyDataSize(d, &a, 0, std::ptr::null(), &mut n) == 0 && n > 8
-    })
+/// Our virtual microphone, by UID (its name follows the Windows microphone).
+pub(crate) unsafe fn our_mic() -> Option<AudioObjectID> {
+    devices().into_iter().find(|&d| get_string(d, b"uid ").as_deref() == Some("com.monkvm.mic.device"))
+}
+
+/// Name of the Mac's default input (for diagnostics).
+pub fn default_input_name() -> String {
+    unsafe {
+        let d = get_u32(SYSTEM, b"dIn ").unwrap_or(0);
+        if d == 0 {
+            return "-".into();
+        }
+        let ours = our_mic() == Some(d);
+        format!("{}{}", get_string(d, b"lnam").unwrap_or_default(), if ours { " (monkvm)" } else { "" })
+    }
 }
 
 unsafe fn set_default_input(dev: AudioObjectID) -> bool {
@@ -278,14 +285,14 @@ unsafe fn set_default_input(dev: AudioObjectID) -> bool {
 /// which otherwise likes to pick an iPhone nearby) use it.
 fn take_default_input() {
     unsafe {
-        let Some(ours) = find_input_device("monkvm") else { return };
+        let Some(ours) = our_mic() else { return };
         let cur = get_u32(SYSTEM, b"dIn ").unwrap_or(0);
         if cur == ours {
             return;
         }
         if set_default_input(ours) {
             *PREV_INPUT.lock().unwrap() = Some(cur).filter(|&c| c != 0);
-            info!("audio: monkvm Mikrofon is now the default input");
+            info!("audio: the monkvm microphone is now the default input");
         }
     }
 }
@@ -293,7 +300,7 @@ fn take_default_input() {
 fn restore_default_input() {
     let Some(prev) = PREV_INPUT.lock().unwrap().take() else { return };
     unsafe {
-        let ours = find_input_device("monkvm");
+        let ours = our_mic();
         if get_u32(SYSTEM, b"dIn ") == ours && set_default_input(prev) {
             info!("audio: default input restored");
         }
@@ -321,7 +328,6 @@ pub fn mic_level() -> Option<u32> {
 
 static LAST: Mutex<Option<(Routes, Vec<u8>, u16, u32, String)>> = Mutex::new(None);
 
-const MIC_DRIVER_PORT: u16 = 24815;
 const MIC_DRIVER_PATH: &str = "/Library/Audio/Plug-Ins/HAL/monkvmMic.driver";
 pub const MIC_MISSING: &str = "Mac'te sanal mikrofon kurulu değil: Mac'teki monkvm panelinden \"Kur\"a bas";
 
@@ -401,7 +407,7 @@ pub fn install_mic_driver(
             step(4);
             for _ in 0..40 {
                 std::thread::sleep(Duration::from_millis(250));
-                if unsafe { find_input_device("monkvm") }.is_some() {
+                if unsafe { our_mic() }.is_some() {
                     return Ok(());
                 }
             }
@@ -495,9 +501,9 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
             // forward the decrypted PCM to it on the loopback interface.
             let rx = sh.clone();
             eng.threads.push(std::thread::spawn(move || {
-                let Ok(fwd) = UdpSocket::bind(("127.0.0.1", 0)) else { return };
                 let mut buf = [0u8; 4096];
                 let mut pcm = Vec::with_capacity(FRAMES * 2);
+                let mut scratch = Vec::with_capacity(FRAMES * 2 + 4);
                 while !rx.stop.load(Ordering::Relaxed) {
                     let Ok((n, _)) = rx.sock.recv_from(&mut buf) else { continue };
                     if let Some((K_MIC, _, s)) = rx.crypto.open(&buf[..n]) {
@@ -506,11 +512,11 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
                         for v in &s {
                             pcm.extend_from_slice(&v.to_le_bytes());
                         }
-                        let _ = fwd.send_to(&pcm, ("127.0.0.1", MIC_DRIVER_PORT));
+                        crate::micbridge::send_pcm(&pcm, &mut scratch);
                     }
                 }
             }));
-            state(true, "mikrofon -> monkvm Mikrofon".into());
+            state(true, "mikrofon -> Mac (monkvm)".into());
         } else {
             let rx = sh.clone();
             eng.threads.push(std::thread::spawn(move || {
@@ -902,7 +908,125 @@ unsafe extern "C" fn meter_proc(
         }
     }
     METER_LEVEL.fetch_max(((pk * 100.0) as u32).min(100), Ordering::Relaxed);
+    if MON_ON.load(Ordering::Relaxed) {
+        if let Ok(mut r) = RING.try_lock() {
+            r.extend(s.chunks_exact(ch).map(|f| f[0]));
+            // keep at most ~100 ms queued (latency over completeness)
+            let cap = (METER_RATE.load(Ordering::Relaxed) as usize / 10).max(480);
+            if r.len() > cap {
+                let drop = r.len() - cap / 2;
+                r.drain(..drop);
+            }
+        }
+    }
     0
+}
+
+// ---- "Hear myself": input -> small ring -> default output -------------
+
+static MON_ON: AtomicBool = AtomicBool::new(false);
+static METER_RATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(48_000);
+static RING: Mutex<std::collections::VecDeque<f32>> = Mutex::new(std::collections::VecDeque::new());
+
+struct MonCtx {
+    pos: f64,
+    out_rate: f64,
+}
+
+struct Monitor {
+    dev: AudioObjectID,
+    proc_id: IOProcID,
+    ctx: *mut MonCtx,
+}
+unsafe impl Send for Monitor {}
+
+static MONITOR: Mutex<Option<Monitor>> = Mutex::new(None);
+
+unsafe extern "C" fn monitor_proc(
+    _dev: AudioObjectID,
+    _now: *const c_void,
+    _input: *const AudioBufferList,
+    _it: *const c_void,
+    out: *mut AudioBufferList,
+    _ot: *const c_void,
+    client: *mut c_void,
+) -> OSStatus {
+    let ctx = &mut *(client as *mut MonCtx);
+    let bufs = AudioBufferList::bufs(out);
+    let Some(first) = bufs.first() else { return 0 };
+    let ch0 = first.channels.max(1) as usize;
+    let frames = first.bytes as usize / 4 / ch0;
+    let step = METER_RATE.load(Ordering::Relaxed) as f64 / ctx.out_rate;
+    let mut ring = RING.try_lock().ok();
+    for i in 0..frames {
+        let v = match ring.as_mut() {
+            Some(r) if r.len() >= 2 => {
+                let a = r[0];
+                let b = r[1];
+                let v = a + (b - a) * ctx.pos as f32;
+                ctx.pos += step;
+                while ctx.pos >= 1.0 && r.len() >= 2 {
+                    r.pop_front();
+                    ctx.pos -= 1.0;
+                }
+                v
+            }
+            _ => 0.0,
+        };
+        for b in bufs {
+            let ch = b.channels.max(1) as usize;
+            let d = std::slice::from_raw_parts_mut(b.data as *mut f32, b.bytes as usize / 4);
+            if let Some(f) = d.get_mut(i * ch..i * ch + ch) {
+                f.fill(v);
+            }
+        }
+    }
+    0
+}
+
+fn monitor_set(on: bool) {
+    let mut g = MONITOR.lock().unwrap();
+    if on == g.is_some() {
+        return;
+    }
+    if let Some(m) = g.take() {
+        MON_ON.store(false, Ordering::Relaxed);
+        unsafe {
+            AudioDeviceStop(m.dev, m.proc_id);
+            AudioDeviceDestroyIOProcID(m.dev, m.proc_id);
+            drop(Box::from_raw(m.ctx));
+        }
+        RING.lock().unwrap().clear();
+        info!("sound test: hear myself off");
+        return;
+    }
+    unsafe {
+        let dev = get_u32(SYSTEM, b"dOut").unwrap_or(0);
+        if dev == 0 {
+            *METER_ERR.lock().unwrap() = Some("no output device".into());
+            return;
+        }
+        let out_rate = get_f64(dev, b"nsrt").unwrap_or(48_000.0);
+        let ctx = Box::into_raw(Box::new(MonCtx { pos: 0.0, out_rate }));
+        let mut pid: IOProcID = std::ptr::null_mut();
+        let mut st = AudioDeviceCreateIOProcID(dev, monitor_proc, ctx as _, &mut pid);
+        if st == 0 {
+            RING.lock().unwrap().clear();
+            MON_ON.store(true, Ordering::Relaxed);
+            st = AudioDeviceStart(dev, pid);
+        }
+        if st != 0 {
+            MON_ON.store(false, Ordering::Relaxed);
+            if !pid.is_null() {
+                AudioDeviceDestroyIOProcID(dev, pid);
+            }
+            drop(Box::from_raw(ctx));
+            *METER_ERR.lock().unwrap() = Some(format!("output ({st})"));
+            return;
+        }
+        info!("sound test: hear myself on (output {dev} at {out_rate} Hz)");
+        *g = Some(Monitor { dev, proc_id: pid, ctx });
+    }
 }
 
 fn meter_start() {
@@ -929,6 +1053,7 @@ fn meter_start() {
             return;
         }
         *METER_ERR.lock().unwrap() = None;
+        METER_RATE.store(rate as u32, Ordering::Relaxed);
         info!("sound test: metering input {dev} at {rate} Hz");
         *METER.lock().unwrap() = Some(Meter { dev, proc_id: pid, ctx, rate });
     }
@@ -946,7 +1071,7 @@ fn meter_stop() {
 }
 
 /// Start or renew the sound test; `tick` refreshes the panel meters.
-pub fn test_renew(tick: fn()) {
+pub fn test_renew(tick: fn(), monitor: bool) {
     static STARTING: Mutex<()> = Mutex::new(());
     *METER_RENEWED.lock().unwrap() = Some(std::time::Instant::now());
     {
@@ -955,6 +1080,7 @@ pub fn test_renew(tick: fn()) {
             meter_start();
         }
     }
+    monitor_set(monitor && METER.lock().unwrap().is_some());
     if !METER_TICK.swap(true, Ordering::AcqRel) {
         std::thread::spawn(move || {
             loop {
@@ -965,6 +1091,7 @@ pub fn test_renew(tick: fn()) {
                 }
                 tick();
             }
+            monitor_set(false);
             if REC_STATE.load(Ordering::Relaxed) == 0 {
                 meter_stop();
             }
@@ -983,6 +1110,8 @@ pub fn test_level_json() -> serde_json::Value {
         "recv": mic_level(),
         "error": METER_ERR.lock().unwrap().clone(),
         "rec": REC_STATE.load(Ordering::Relaxed),
+        "apps": crate::micbridge::delivered_peak(),
+        "bridge": crate::micbridge::connected(),
     })
 }
 
@@ -1057,5 +1186,59 @@ pub fn mic_driver_state() -> &'static str {
     match (bundled.and_then(|p| std::fs::read(p).ok()), std::fs::read(installed).ok()) {
         (Some(a), Some(b)) if a != b => "outdated",
         _ => "ok",
+    }
+}
+
+// ---- Diagnostics: read our virtual microphone like an app would ---------
+
+static PROBE_PEAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static PROBE_CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+unsafe extern "C" fn probe_proc(
+    _dev: AudioObjectID,
+    _now: *const c_void,
+    input: *const AudioBufferList,
+    _it: *const c_void,
+    _out: *mut AudioBufferList,
+    _ot: *const c_void,
+    _client: *mut c_void,
+) -> OSStatus {
+    PROBE_CALLS.fetch_add(1, Ordering::Relaxed);
+    for b in AudioBufferList::bufs(input) {
+        let s = std::slice::from_raw_parts(b.data as *const f32, b.bytes as usize / 4);
+        let pk = s.iter().fold(0f32, |m, v| m.max(v.abs()));
+        PROBE_PEAK.fetch_max(((pk * 100.0) as u32).min(100), Ordering::Relaxed);
+    }
+    0
+}
+
+/// Record from our virtual microphone for `ms` and report what came out.
+pub fn probe_our_mic(ms: u64) -> String {
+    unsafe {
+        let Some(dev) = our_mic() else { return "probe: virtual microphone not found".into() };
+        let name = get_string(dev, b"lnam").unwrap_or_default();
+        PROBE_PEAK.store(0, Ordering::Relaxed);
+        PROBE_CALLS.store(0, Ordering::Relaxed);
+        let mut pid: IOProcID = std::ptr::null_mut();
+        let mut st = AudioDeviceCreateIOProcID(dev, probe_proc, std::ptr::null_mut(), &mut pid);
+        if st == 0 {
+            st = AudioDeviceStart(dev, pid);
+        }
+        if st != 0 {
+            if !pid.is_null() {
+                AudioDeviceDestroyIOProcID(dev, pid);
+            }
+            return format!("probe: cannot record from {name:?} ({st})");
+        }
+        std::thread::sleep(Duration::from_millis(ms / 2));
+        let mid = crate::micbridge::state_json();
+        std::thread::sleep(Duration::from_millis(ms / 2));
+        AudioDeviceStop(dev, pid);
+        AudioDeviceDestroyIOProcID(dev, pid);
+        format!(
+            "probe: recorded {ms} ms from {name:?}: callbacks {} peak {} (0..100); driver while recording: {mid}",
+            PROBE_CALLS.load(Ordering::Relaxed),
+            PROBE_PEAK.load(Ordering::Relaxed)
+        )
     }
 }

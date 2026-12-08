@@ -261,7 +261,8 @@ extern "C" fn on_script(_this: Id, _cmd: Sel, _ucc: Id, message: Id) {
                 // for macOS (microphone permission prompt, device wake-up),
                 // which froze the panel ("not responding").
                 if v["on"].as_bool().unwrap_or(true) && is_open() {
-                    std::thread::spawn(|| crate::audio::test_renew(level_tick));
+                    let monitor = v["monitor"].as_bool().unwrap_or(false);
+                    std::thread::spawn(move || crate::audio::test_renew(level_tick, monitor));
                 } else {
                     crate::audio::test_stop();
                 }
