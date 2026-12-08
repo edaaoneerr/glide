@@ -183,6 +183,7 @@ unsafe extern "C" fn item_clicked(_this: Id, _cmd: Sel, item: Id) {
 pub fn quit() {
     let a = agent::get();
     a.quitting.store(true, Ordering::Relaxed);
+    crate::reverse::stop();
     a.inj.lock().unwrap().release_all();
     crate::audio::stop();
     unsafe {
@@ -294,12 +295,20 @@ unsafe extern "C" fn tap_cb(_p: *mut c_void, ty: u32, e: CGEventRef, _user: *mut
         CGEventTapEnable(TAP.load(Ordering::Acquire), true);
         return e;
     }
-    if crate::inject::cursor_hidden() {
+    let ours = CGEventGetIntegerValueField(e, kCGEventSourceUserData) == crate::reverse::MAGIC;
+    if !ours && crate::inject::cursor_hidden() {
         // The Mac's own mouse moved while Windows has control: show it.
         crate::inject::show_cursor();
     }
     let p = CGEventGetLocation(e);
+    if !ours {
+        // The Mac's own mouse pushing an outer edge (toward Windows)?
+        crate::reverse::check_edge(ty, e, p.x, p.y);
+    }
     let a = agent::get();
+    if !a.cfg.mac.confine_local_cursor {
+        return e;
+    }
     let Ok(c) = a.confine.try_lock() else { return e };
     let (vis, hid) = &*c;
     if hid.iter().any(|r| r.contains(p.x, p.y)) && !vis.iter().any(|r| r.contains(p.x, p.y)) {
@@ -312,6 +321,10 @@ unsafe extern "C" fn tap_cb(_p: *mut c_void, ty: u32, e: CGEventRef, _user: *mut
             .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
         if let Some((_, x, y)) = best {
             CGWarpMouseCursorPosition(CGPoint { x, y });
+            if !ours {
+                // It went onto a display that shows Windows: cross there.
+                crate::reverse::hidden_push(p.x, p.y, x, y);
+            }
         }
     }
     e
@@ -358,7 +371,9 @@ pub fn run_app() {
 
         CGDisplayRegisterReconfigurationCallback(display_cb, null_mut());
 
-        if agent::get().cfg.mac.confine_local_cursor {
+        // Listen-only (cannot delay events): keeps the Mac's own cursor off
+        // displays that show Windows and notices it pushing toward Windows.
+        if agent::get().cfg.mac.confine_local_cursor || crate::reverse::available() {
             let mask: u64 = (1 << 5) | (1 << 6) | (1 << 7) | (1 << 27);
             let tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask, tap_cb, null_mut());
             if tap.is_null() {

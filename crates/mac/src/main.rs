@@ -25,6 +25,8 @@ mod panel;
 #[cfg(target_os = "macos")]
 mod power;
 #[cfg(target_os = "macos")]
+mod reverse;
+#[cfg(target_os = "macos")]
 mod ui;
 #[cfg(target_os = "macos")]
 mod update;
@@ -131,6 +133,7 @@ fn main() {
     }
     agent::init(cfg, cfg_path, dir);
     std::thread::Builder::new().name("net".into()).spawn(agent::run).unwrap();
+    reverse::init();
     std::thread::Builder::new().name("update".into()).spawn(update::run).unwrap();
     ui::run_app();
 }

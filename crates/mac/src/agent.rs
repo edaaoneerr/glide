@@ -138,6 +138,7 @@ fn update_confine() {
     let a = get();
     let inj = a.inj.lock().unwrap();
     *a.confine.lock().unwrap() = (inj.visible_rects(), inj.hidden_rects());
+    crate::reverse::set_displays(inj.display_list());
 }
 
 fn set_status(f: impl FnOnce(&mut Status)) {
@@ -209,7 +210,9 @@ pub fn run() {
         }
         crate::audio::set_host_ip(None);
         crate::panel::remote_state(None);
-        // Safety: whatever happened, nothing stays pressed on the Mac.
+        // Safety: whatever happened, nothing stays pressed on the Mac and
+        // its own mouse/keyboard work locally again.
+        crate::reverse::stop();
         {
             let mut inj = a.inj.lock().unwrap();
             inj.release_all();
@@ -292,6 +295,7 @@ fn handle(m: HostMsg) {
         HostMsg::Wheel { dx, dy } => a.inj.lock().unwrap().wheel(dx, dy),
         HostMsg::Warp { x, y } => a.inj.lock().unwrap().warp(x, y),
         HostMsg::Enter { x, y } => {
+            crate::reverse::stop();
             a.inj.lock().unwrap().enter(x, y);
             set_status(|s| s.control_here = true);
         }
@@ -352,5 +356,12 @@ fn handle(m: HostMsg) {
         HostMsg::Status { text } => set_status(|s| s.host_status = text),
         HostMsg::DiagRequest => send(AgentMsg::Diag { text: crate::diag() }),
         HostMsg::Power { on, idle_secs } => crate::power::handle(on, idle_secs),
+        HostMsg::Remote { on } => {
+            if on {
+                crate::reverse::start();
+            } else {
+                crate::reverse::stop();
+            }
+        }
     }
 }

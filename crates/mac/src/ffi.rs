@@ -82,6 +82,9 @@ pub const kCGScrollEventUnitPixel: u32 = 0;
 pub const kCGScrollEventUnitLine: u32 = 1;
 pub const kCGHeadInsertEventTap: u32 = 0;
 pub const kCGEventTapOptionListenOnly: u32 = 1;
+pub const kCGEventTapOptionDefault: u32 = 0;
+/// CGEventField kCGEventSourceUserData: stamped on events we post.
+pub const kCGEventSourceUserData: u32 = 42;
 
 pub type CGEventTapCallBack = unsafe extern "C" fn(proxy: *mut c_void, ty: u32, event: CGEventRef, user: *mut c_void) -> CGEventRef;
 pub type CGDisplayReconfigurationCallBack = unsafe extern "C" fn(display: CGDirectDisplayID, flags: u32, user: *mut c_void);
@@ -117,6 +120,9 @@ extern "C" {
     pub fn CGEventSetType(e: CGEventRef, ty: u32);
     pub fn CGEventSetFlags(e: CGEventRef, f: u64);
     pub fn CGEventSetIntegerValueField(e: CGEventRef, field: u32, v: i64);
+    pub fn CGEventGetIntegerValueField(e: CGEventRef, field: u32) -> i64;
+    pub fn CGEventGetDoubleValueField(e: CGEventRef, field: u32) -> f64;
+    pub fn CGEventGetFlags(e: CGEventRef) -> u64;
     pub fn CGEventPost(tap: u32, e: CGEventRef);
     pub fn CGEventTapCreate(tap: u32, place: u32, options: u32, mask: u64, cb: CGEventTapCallBack, user: *mut c_void) -> *mut c_void;
     pub fn CGEventTapEnable(tap: *mut c_void, enable: bool);
@@ -129,6 +135,8 @@ extern "C" {
     pub fn CFRelease(cf: CFTypeRef);
     pub fn CFMachPortCreateRunLoopSource(alloc: *const c_void, port: *mut c_void, order: isize) -> *mut c_void;
     pub fn CFRunLoopGetMain() -> *mut c_void;
+    pub fn CFRunLoopGetCurrent() -> *mut c_void;
+    pub fn CFRunLoopRun();
     pub fn CFRunLoopAddSource(rl: *mut c_void, src: *mut c_void, mode: *const c_void);
     pub fn CFRunLoopRemoveSource(rl: *mut c_void, src: *mut c_void, mode: *const c_void);
     pub static kCFRunLoopCommonModes: *const c_void;

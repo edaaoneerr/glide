@@ -29,6 +29,25 @@ pub fn is_modifier(hid: u16) -> bool {
     (0xE0..=0xE7).contains(&hid)
 }
 
+/// HID usage -> (set-1 scancode, extended), for injecting keys typed on the
+/// Mac's own keyboard into Windows.  Table built once (no per-key search).
+pub fn hid_to_scancode(hid: u16) -> Option<(u16, bool)> {
+    static T: std::sync::OnceLock<std::collections::HashMap<u16, (u16, bool)>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let mut m = std::collections::HashMap::new();
+        for ext in [false, true] {
+            for scan in 1u16..0x80 {
+                if let Some(h) = scancode_to_hid(scan, ext) {
+                    m.entry(h).or_insert((scan, ext));
+                }
+            }
+        }
+        m
+    })
+    .get(&hid)
+    .copied()
+}
+
 /// Set-1 scancode (as reported by Windows low level hooks) -> HID usage.
 pub fn scancode_to_hid(scan: u16, extended: bool) -> Option<u16> {
     let h = if !extended {
@@ -421,5 +440,14 @@ mod tests {
         assert_eq!(hid_from_name("f13"), Some(0x68));
         assert_eq!(mac_to_hid(0x7A), Some(0x3A));
         assert_eq!(mac_to_hid(0x2A), Some(0x31));
+        assert_eq!(hid_to_scancode(0x14), Some((0x10, false))); // Q
+        assert_eq!(hid_to_scancode(HID_LCTRL), Some((0x1D, false)));
+        assert_eq!(hid_to_scancode(HID_RCTRL), Some((0x1D, true)));
+        assert_eq!(hid_to_scancode(scancode_to_hid(0x48, true).unwrap()), Some((0x48, true))); // Up
+        // every Mac key that maps to HID maps back to a scancode
+        for mac in [0x0Cu16, 0x31, 0x24, 0x35, 0x7A, 0x37, 0x38, 0x3A, 0x3B] {
+            let h = mac_to_hid(mac).unwrap();
+            assert!(hid_to_scancode(h).is_some(), "mac {mac:#x} hid {h:#x}");
+        }
     }
 }

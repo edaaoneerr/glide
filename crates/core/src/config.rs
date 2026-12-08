@@ -137,6 +137,12 @@ pub struct Input {
     /// Max rate of mouse-move packets to the Mac (Hz).  Deltas in between are
     /// summed, nothing is lost.
     pub max_move_rate_hz: u32,
+    /// The Mac's own mouse/trackpad and keyboard may cross to Windows at a
+    /// screen edge (they then drive Windows until a Windows device is used
+    /// or the cursor goes back).
+    pub mac_input_to_windows: bool,
+    /// Mac points -> Windows pixels for that direction.
+    pub mac_input_speed: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -281,6 +287,8 @@ impl Default for Input {
             edge_threshold: 0,
             block_edge_when_fullscreen: false,
             max_move_rate_hz: 1000,
+            mac_input_to_windows: true,
+            mac_input_speed: 1.0,
         }
     }
 }

@@ -80,3 +80,13 @@ Fresh install (rename/move `%APPDATA%\monkvm` aside first):
 - [ ] First start creates monitors from what Windows sees (names, layout, current input)
 - [ ] Read monitor inputs lists the inputs; picking the Mac input makes switching work
 - [ ] LG gets the alternate protocol automatically
+
+### Mac's own mouse/keyboard → Windows (0.1.32) — ⏳ not tested on hardware yet
+- [ ] LG shows Mac, ASUS shows Windows. Move the Mac trackpad/mouse left past the LG edge: the Mac cursor disappears and the Windows cursor appears on the ASUS at the same height; the Mac trackpad, mouse and keyboard now drive Windows.
+- [ ] Click, drag, scroll (trackpad two-finger and mouse wheel) and type on Windows with the Mac devices; Turkish characters come out right.
+- [ ] Ctrl+Alt+F-key hotkeys typed on the Mac keyboard work in this mode.
+- [ ] Move back right past the ASUS edge: the Mac cursor reappears on the LG where it entered; the Mac devices work on the Mac again.
+- [ ] While in this mode, touch the Windows mouse: Windows mouse takes over at once, the Mac trackpad works on the Mac again (cursor reappears when moved).
+- [ ] Hold a key on the Mac, cross: no stuck key on either side. Quit monkvm on the Mac while crossed: Windows releases everything.
+- [ ] Settings → "Mac'in kendi faresi ve klavyesi Windows'a geçsin" off: pushing the edge does nothing.
+- [ ] Half-cursor fix: Windows mouse Mac→Windows across the ASUS with the ASUS input switching: no half Mac cursor left at the edge.

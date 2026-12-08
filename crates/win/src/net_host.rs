@@ -111,6 +111,13 @@ fn handle(shared: Arc<Shared>, s: TcpStream, key: [u8; 32], peer: String) {
     loop {
         match reader.recv(Some(Duration::from_millis(hb * 6))) {
             Ok(b) => match proto::decode::<AgentMsg>(&b) {
+                // The Mac's own mouse/keyboard driving Windows: straight to
+                // the input thread, no hop through the hub (latency).
+                Ok(m @ (AgentMsg::RMove { .. }
+                | AgentMsg::RButton { .. }
+                | AgentMsg::RWheel { .. }
+                | AgentMsg::RKey { .. }
+                | AgentMsg::LocalEdge { .. })) => shared.input(InputCmd::FromMac(m)),
                 Ok(m) => shared.event(Event::Agent(m)),
                 Err(e) => warn!("bad message: {e}"),
             },

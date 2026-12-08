@@ -167,6 +167,8 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
                 _ => {}
             }
         }
+        // Handled on the input thread (see net_host).
+        AgentMsg::LocalEdge { .. } | AgentMsg::RMove { .. } | AgentMsg::RButton { .. } | AgentMsg::RWheel { .. } | AgentMsg::RKey { .. } => {}
         AgentMsg::AudioState { ok, text } => {
             if ok {
                 info!("Mac audio: {text}");
@@ -591,6 +593,7 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
         "error": shared.last_error.lock().unwrap().clone(),
         "prefs": monkvm_core::prefs::load(&shared.dir),
         "power": { "mode": cfg.power.mode, "minutes": cfg.power.minutes },
+        "mac_input": cfg.input.mac_input_to_windows,
     })
 }
 
@@ -786,6 +789,13 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
             crate::audio::apply(shared);
         }
         "mac_busy" => crate::power::mac_busy(),
+        "mac_input" => {
+            let on = v["on"].as_bool().unwrap_or(true);
+            edit_cfg(shared, |c| {
+                c.input.mac_input_to_windows = on;
+                Ok(())
+            });
+        }
         "power" => {
             let mode = v["mode"].as_str().unwrap_or("off").to_string();
             let minutes = v["minutes"].as_u64().map(|m| m.clamp(1, 240) as u32);

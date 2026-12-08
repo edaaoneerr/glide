@@ -22,7 +22,7 @@ static HIDDEN_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None
 
 /// Hide the Mac cursor although monkvm is a background app (the same
 /// private CoreGraphics connection property other KVMs use).
-fn hide_cursor() {
+pub fn hide_cursor() {
     use std::sync::atomic::Ordering;
     if CURSOR_HIDDEN.swap(true, Ordering::AcqRel) {
         return;
@@ -173,6 +173,8 @@ impl Injector {
         if e.is_null() {
             return;
         }
+        // Our own events must not count as the Mac's own mouse (reverse.rs).
+        CGEventSetIntegerValueField(e, kCGEventSourceUserData, crate::reverse::MAGIC);
         CGEventPost(kCGHIDEventTap, e);
         CFRelease(e as _);
     }
@@ -468,6 +470,7 @@ impl Injector {
             if !ev.is_null() {
                 let cg = msg!(CGEventRef; ev, "CGEvent");
                 if !cg.is_null() {
+                    CGEventSetIntegerValueField(cg, kCGEventSourceUserData, crate::reverse::MAGIC);
                     CGEventPost(kCGHIDEventTap, cg);
                 }
             }
@@ -500,6 +503,14 @@ impl Injector {
             return Vec::new();
         }
         self.displays.iter().filter(|d| !self.visible.contains(&d.key)).map(|d| d.rect).collect()
+    }
+
+    /// (key, rect, shows the Mac) of every Mac display.
+    pub fn display_list(&self) -> Vec<(String, Rect, bool)> {
+        self.displays
+            .iter()
+            .map(|d| (d.key.clone(), d.rect, self.visible.is_empty() || self.visible.contains(&d.key)))
+            .collect()
     }
 
     pub fn visible_rects(&self) -> Vec<Rect> {

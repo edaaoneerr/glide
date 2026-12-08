@@ -45,6 +45,8 @@ pub enum InputCmd {
     GoLocal { point: Option<(i32, i32)> },
     /// Layout/sources/connection changed: recompute clip + edge watching.
     Refresh,
+    /// Edge push / input from the Mac's own devices (reverse direction).
+    FromMac(AgentMsg),
     Quit,
 }
 

@@ -350,6 +350,11 @@ html:not(.embedded) .sheet { border-radius: 14px; }
           <div class="grow"><span data-t="autostart"></span><small data-t="autostart_sub"></small></div>
           <button class="tg" id="autotg"></button>
         </div>
+        <div class="row" id="macinrow">
+          <div class="ico" style="background:#0a84ff"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 7v4"/></svg></div>
+          <div class="grow"><span data-t="macin"></span><small data-t="macin_sub"></small></div>
+          <button class="tg" id="macintg"></button>
+        </div>
         <div class="row stack" id="powerrow">
           <div class="ico" style="background:#1c1c1f"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></div>
           <div class="grow"><span data-t="power"></span><small data-t="power_sub"></small></div>
@@ -485,6 +490,7 @@ const STR = {
     main: "main", unknown: "?",
     l_show: "{m} monitor → {c}", l_toggle: "{m} monitor → the other computer (Windows ⇄ Mac)", l_kbm: "Keyboard and mouse go to {c}",
     l_dyn: "Keyboard and mouse follow the monitor under the cursor", l_audio: "Headset sound: {c}", l_audio_t: "Headset sound switches",
+    macin: "Mac's own mouse and keyboard cross to Windows", macin_sub: "Push the Mac's trackpad, mouse or keyboard cursor past the edge toward a monitor that shows Windows and they drive Windows. Touching the Windows mouse or coming back ends it.",
     power: "Turn monitors off together", power_sub: "When you are away, both computers turn their displays off, so a monitor wired to both really goes dark (good for OLED). Any input wakes both.",
     power_off: "Off", power_win: "Windows timer", power_custom: "Custom", power_after: "After this long without input on either computer", min: "min",
     win_mic: "Microphone on Windows", default_dev: "Windows default", mic_signal: "Signal reaching the Mac", no_signal: "none — check the microphone on Windows", silent: "arrives but silent — microphone muted, or Windows privacy blocks desktop apps",
@@ -532,6 +538,7 @@ const STR = {
     main: "ana", unknown: "?",
     l_show: "{m} monitörü → {c}", l_toggle: "{m} monitörü → öbür bilgisayara geçer (Windows ⇄ Mac)", l_kbm: "Klavye ve fare → {c}",
     l_dyn: "Klavye ve fare, imlecin olduğu monitörü takip eder", l_audio: "Kulaklık sesi: {c}", l_audio_t: "Kulaklık sesi değişir",
+    macin: "Mac'in kendi faresi ve klavyesi Windows'a geçsin", macin_sub: "Mac'in trackpad'i, faresi ya da klavyesi, imleci Windows'u gösteren monitöre doğru kenardan itince Windows'u kullanır. Windows faresine dokununca ya da geri dönünce biter.",
     power: "Monitörleri birlikte kapat", power_sub: "Uzaktayken iki bilgisayar da ekranlarını kapatır; iki bilgisayara bağlı monitör de gerçekten kararır (OLED için iyi). Herhangi bir girdi ikisini de uyandırır.",
     power_off: "Kapalı", power_win: "Windows süresi", power_custom: "Özel", power_after: "İki bilgisayarda da bu kadar süre girdi olmazsa", min: "dk",
     win_mic: "Windows'taki mikrofon", default_dev: "Windows varsayılanı", mic_signal: "Mac'e gelen sinyal", no_signal: "yok — Windows'taki mikrofonu kontrol et", silent: "geliyor ama sessiz — mikrofon kapalı ya da Windows gizlilik ayarı masaüstü uygulamalarını engelliyor",
@@ -923,6 +930,9 @@ function renderSettings(here) {
   seg($("themeseg"), P.theme || "", true, (v) => { S.prefs = Object.assign({}, P, { theme: v }); send({ cmd: "ui_pref", theme: v }); render(); });
   $("autotg").classList.toggle("on", !!S.autostart);
   $("autotg").onclick = () => send({ cmd: "autostart" });
+  $("macinrow").hidden = S.mac_input == null || (here === "mac" && !S.connected);
+  $("macintg").classList.toggle("on", !!S.mac_input);
+  $("macintg").onclick = () => { S.mac_input = !S.mac_input; send({ cmd: "mac_input", on: S.mac_input }); render(); };
   const PW = S.power || null;
   $("powerrow").hidden = !PW || (here === "mac" && !S.connected);
   if (PW) {
