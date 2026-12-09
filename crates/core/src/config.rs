@@ -84,6 +84,10 @@ pub struct AudioCfg {
     /// Jitter buffer target (ms).  Lower = less delay, more risk of crackles.
     pub buffer_ms: u32,
     pub port: u16,
+    /// Where the headset is: "auto" (a Bluetooth headset on the Mac counts
+    /// as "mac"), "win" (headset on the PC) or "mac" (headset on the Mac:
+    /// Mac sound stays on the Mac, Windows sound is played there too).
+    pub headset: String,
 }
 
 impl Default for AudioCfg {
@@ -96,6 +100,7 @@ impl Default for AudioCfg {
             mac_mic_device: "BlackHole".into(),
             buffer_ms: 30,
             port: crate::audio::DEFAULT_PORT,
+            headset: "auto".into(),
         }
     }
 }

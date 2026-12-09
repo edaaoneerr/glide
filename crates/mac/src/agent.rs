@@ -370,6 +370,9 @@ fn handle(m: HostMsg) {
         }
         HostMsg::Power { on, idle_secs } => crate::power::handle(on, idle_secs),
         HostMsg::MicName { name } => crate::micbridge::set_name(&name),
+        HostMsg::Headset { mode } => {
+            std::thread::spawn(move || crate::audio::set_headset_mode(mode));
+        }
         HostMsg::Remote { on } => {
             if on {
                 crate::reverse::start();

@@ -614,6 +614,8 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
             "win_input": cfg.audio.win_input_device, "win_inputs": crate::audio::inputs_json(),
             "win_output": cfg.audio.win_output_device, "win_outputs": crate::audio::outputs_json(),
             "mic_blocked": crate::autostart::mic_blocked(),
+            "headset": if cfg.audio.headset.is_empty() { "auto".to_string() } else { cfg.audio.headset.clone() },
+            "win_to_mac": crate::audio::WIN_OUT_RUNNING.load(Ordering::Relaxed),
         },
         "hotkeys": hotkeys,
         "autostart": crate::autostart::enabled(),
@@ -689,6 +691,17 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
         "control" => {
             let c = if v["to"] == "mac" { ControlSpec::Mac } else { ControlSpec::Win };
             shared.event(Event::Action(action(vec![], c)));
+        }
+        "headset" => {
+            let Some(m @ ("auto" | "win" | "mac")) = v["mode"].as_str() else { return };
+            {
+                let mut cfg = shared.cfg.write().unwrap();
+                cfg.audio.headset = m.to_string();
+                if let Err(e) = cfg.save(&shared.cfg_path) {
+                    warn!("saving headset: {e}");
+                }
+            }
+            crate::audio::apply(shared);
         }
         "audio" => {
             let o = v["output"].as_str().map(to_op).unwrap_or(SourceOp::Keep);

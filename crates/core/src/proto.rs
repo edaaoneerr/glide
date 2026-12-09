@@ -51,6 +51,10 @@ pub enum HostMsg {
     /// Name of the Windows microphone sent to the Mac; the Mac's virtual
     /// microphone shows this name.  (>= 0.1.52)
     MicName { name: String },
+    /// Where the headset is: "auto" (the Mac decides: a Bluetooth output on
+    /// the Mac = headset on the Mac), "win" or "mac".  Only sent when not
+    /// "auto".  (>= 0.1.62)
+    Headset { mode: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
