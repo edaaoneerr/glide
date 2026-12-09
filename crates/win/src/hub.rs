@@ -22,6 +22,11 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
     let mut display_change_at: Option<Instant> = None;
     let poll = shared.cfg.read().unwrap().detect.poll_secs;
     let mut last_poll = Instant::now();
+    // After the Mac leaves (sleep, shutdown), monitors that showed it often
+    // switch to Windows by themselves without any display event here: re-read
+    // their inputs for a while so the cursor can enter them.
+    let mut mac_gone_at: Option<Instant> = None;
+    let mut gone_poll = Instant::now();
 
     refresh_win_displays(&shared);
     // The monitors may have been switched while we were not running.
@@ -58,6 +63,9 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 shared.set_error(None);
                 crate::audio::new_session();
                 crate::audio::apply(&shared);
+                // Inputs may have changed while the Mac was away.
+                mac_gone_at = None;
+                detect_sources(&shared, false);
             }
             Some(Event::Disconnected { reason }) => {
                 warn!("Mac disconnected: {reason}");
@@ -71,6 +79,8 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 }
                 shared.input(InputCmd::Refresh);
                 shared.tray_refresh();
+                mac_gone_at = Some(Instant::now());
+                gone_poll = Instant::now();
             }
             Some(Event::Agent(m)) => {
                 last_seen = Instant::now();
@@ -108,6 +118,17 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 if shared.cfg.read().unwrap().detect.on_display_change && own_switch_at.elapsed() > Duration::from_secs(3) {
                     detect_sources(&shared, false);
                 }
+            }
+        }
+        if let Some(t) = mac_gone_at {
+            let on_mac = shared.world.lock().unwrap().sources.iter().any(|s| *s == Some(Computer::Mac));
+            if shared.connected() || !on_mac || t.elapsed() > Duration::from_secs(120) {
+                mac_gone_at = None;
+            } else if gone_poll.elapsed() >= Duration::from_secs(3) {
+                gone_poll = Instant::now();
+                // Short network hiccups reconnect within ~4 s: only guess
+                // for unreadable monitors once the Mac is really away.
+                detect_sources_ext(&shared, false, t.elapsed() >= Duration::from_secs(10));
             }
         }
         if poll > 0 && last_poll.elapsed() >= Duration::from_secs(poll) && own_switch_at.elapsed() > Duration::from_secs(3) {
@@ -490,17 +511,44 @@ fn switch_monitors(shared: &Arc<Shared>, changed: Vec<(usize, Computer)>) {
     });
 }
 
+/// A read path from the switch codes when none is configured.
+fn read_from_switches(mc: &monkvm_core::config::MonitorCfg) -> Option<monkvm_core::config::ReadCfg> {
+    let pick = |to: &str| mc.switches.iter().find(|s| s.to == to && (s.method == "nvapi" || s.method == "ddc"));
+    let (w, m) = (pick("win")?, pick("mac")?);
+    if w.method != m.method || w.vcp != m.vcp || w.value == m.value {
+        return None;
+    }
+    Some(monkvm_core::config::ReadCfg { method: w.method.clone(), vcp: w.vcp, source_addr: w.source_addr, win: vec![w.value], mac: vec![m.value] })
+}
+
 /// Read monitor inputs over DDC (where configured) and update the model.
 pub fn detect_sources(shared: &Arc<Shared>, verbose: bool) {
+    detect_sources_ext(shared, verbose, false);
+}
+
+/// `mac_long_gone`: the Mac has been away for a while.  A monitor still
+/// believed to show it whose input cannot be read (LG answers no input
+/// query) is then taken to have switched to Windows by itself, like the
+/// readable ones do: otherwise the cursor could never enter it.
+pub fn detect_sources_ext(shared: &Arc<Shared>, verbose: bool, mac_long_gone: bool) {
     let cfg = shared.cfg.read().unwrap().clone();
     let mut changed = false;
     for mc in &cfg.monitors {
-        let Some(r) = &mc.read else { continue };
+        // No read configured: try reading back the same NVAPI/DDC code the
+        // switch writes (e.g. VCP 0xF4); unknown answers are ignored.
+        let derived = mc.read.is_none().then(|| read_from_switches(mc)).flatten();
         let disp = shared.win_displays.lock().unwrap().iter().find(|d| monkvm_core::edid::key_matches(&mc.id, &d.os.key)).cloned();
         let Some(d) = disp else { continue };
-        let got = ddc::read_source(&d, r);
+        let mut got = mc.read.as_ref().or(derived.as_ref()).and_then(|r| ddc::read_source(&d, r));
         if verbose {
             info!("detect {}: {:?}", mc.name, got);
+        }
+        if got.is_none() && mac_long_gone {
+            let w = shared.world.lock().unwrap();
+            if w.monitor_index(&mc.name).map_or(false, |i| w.sources[i] == Some(Computer::Mac)) {
+                info!("{}: input unreadable and the Mac is gone -> assuming Windows", mc.name);
+                got = Some(Computer::Win);
+            }
         }
         if let Some(c) = got {
             let mut w = shared.world.lock().unwrap();

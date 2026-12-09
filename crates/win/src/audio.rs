@@ -354,8 +354,11 @@ impl Engine {
         // Headset microphone on the Mac -> VB-CABLE ("CABLE Input").
         let mut cable_stream = None;
         if cfg.headset != "win" {
-            let dev = find_device(&host, crate::vcable::PLAY_NAME, false)
-                .filter(|d| d.name().map(|n| n.contains(crate::vcable::PLAY_NAME)).unwrap_or(false));
+            // Exact lookup, never the default device (no warning when absent).
+            let dev = host
+                .output_devices()
+                .ok()
+                .and_then(|mut it| it.find(|d| d.name().map(|n| n.contains(crate::vcable::PLAY_NAME)).unwrap_or(false)));
             VCABLE_PRESENT.store(dev.is_some(), Ordering::Relaxed);
             if let Some(dev) = dev {
                 match build_cable(&dev, mac_mic.clone()) {

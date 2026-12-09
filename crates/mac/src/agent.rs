@@ -227,6 +227,15 @@ pub fn run() {
             inj.release_all();
             inj.active = false;
         }
+        // Windows is gone (asleep, off, restarting): the monitors that showed
+        // it may switch to the Mac on their own, so stop keeping the Mac's own
+        // cursor off them.  Windows sends the real picture again on reconnect.
+        let was_limited = !a.inj.lock().unwrap().visible.is_empty();
+        if was_limited {
+            a.inj.lock().unwrap().visible.clear();
+            update_confine();
+            info!("Windows gone: all displays usable on the Mac");
+        }
         *a.writer.lock().unwrap() = None;
         std::thread::sleep(backoff);
         backoff = (backoff * 2).min(Duration::from_secs(3));
