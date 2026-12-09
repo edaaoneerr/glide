@@ -616,6 +616,8 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
             "mic_blocked": crate::autostart::mic_blocked(),
             "headset": if cfg.audio.headset.is_empty() { "auto".to_string() } else { cfg.audio.headset.clone() },
             "win_to_mac": crate::audio::WIN_OUT_RUNNING.load(Ordering::Relaxed),
+            "vcable": crate::audio::VCABLE_PRESENT.load(Ordering::Relaxed),
+            "mac_mic_live": crate::audio::MAC_MIC_LIVE.load(Ordering::Relaxed),
         },
         "hotkeys": hotkeys,
         "autostart": crate::autostart::enabled(),
@@ -691,6 +693,17 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
         "control" => {
             let c = if v["to"] == "mac" { ControlSpec::Mac } else { ControlSpec::Win };
             shared.event(Event::Action(action(vec![], c)));
+        }
+        "install_vbcable" => {
+            *shared.audio_note.lock().unwrap() = Some("Sanal kablo (VB-CABLE) indiriliyor…".into());
+            let sh = shared.clone();
+            crate::vcable::install(move |err| {
+                *sh.audio_note.lock().unwrap() = Some(match err {
+                    None => "VB-CABLE kurulumu açıldı: \"Install Driver\"a bas, bitince monkvm'i yeniden başlat".into(),
+                    Some(e) => format!("VB-CABLE: {e}"),
+                });
+                sh.tray_refresh();
+            });
         }
         "headset" => {
             let Some(m @ ("auto" | "win" | "mac")) = v["mode"].as_str() else { return };

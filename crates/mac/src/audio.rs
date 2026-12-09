@@ -480,6 +480,19 @@ fn state(ok: bool, text: String) {
     crate::agent::send(AgentMsg::AudioState { ok, text });
 }
 
+/// A Windows app records from the virtual microphone (Windows' keepalive,
+/// renewed every 500 ms): the headset microphone here is captured only then.
+static WIN_WANTS_MIC: Mutex<Option<(bool, std::time::Instant)>> = Mutex::new(None);
+pub static MAC_MIC_RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn note_win_hello(s: &[i16]) {
+    *WIN_WANTS_MIC.lock().unwrap() = Some((s.first().is_some_and(|&v| v != 0), std::time::Instant::now()));
+}
+
+fn win_wants_mic() -> bool {
+    WIN_WANTS_MIC.lock().unwrap().is_some_and(|(w, t)| w && t.elapsed() < Duration::from_secs(2))
+}
+
 /// Where the headset is ("auto" / "win" / "mac"), from the host.
 static HEADSET_MODE: Mutex<String> = Mutex::new(String::new());
 /// The headset is on the Mac right now (Mac sound stays here, Windows'
@@ -561,12 +574,28 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
             let mut seq = 0u64;
             let mut last: Option<(bool, std::time::Instant)> = None;
             let mut checked = std::time::Instant::now();
+            let mut capturing = false;
+            let mut mic_in: Option<MicIn> = None;
             while !ka.stop.load(Ordering::Relaxed) {
                 let want = crate::micbridge::app_recording();
                 if last.map_or(true, |(w, t)| w != want || t.elapsed() >= Duration::from_millis(500)) {
                     seq += 1;
                     let _ = ka.sock.send_to(&ka.crypto.seal(K_HELLO, seq, &[want as i16, on_mac as i16]), ka.to);
                     last = Some((want, std::time::Instant::now()));
+                }
+                // Headset microphone -> Windows, only while a Windows app records.
+                let cap = on_mac && win_wants_mic();
+                if cap != capturing {
+                    capturing = cap;
+                    if cap {
+                        match unsafe { start_capture(&ka) } {
+                            Ok(m) => mic_in = Some(m),
+                            Err(e) => warn!("audio: headset mic -> Windows: {e}"),
+                        }
+                    } else if let Some(m) = mic_in.take() {
+                        unsafe { m.stop() };
+                    }
+                    MAC_MIC_RUNNING.store(mic_in.is_some(), Ordering::Relaxed);
                 }
                 // Headset put on / taken off (output device changed): rebuild.
                 if watch_headset && checked.elapsed() >= Duration::from_secs(1) {
@@ -580,6 +609,10 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
+            if let Some(m) = mic_in.take() {
+                unsafe { m.stop() };
+            }
+            MAC_MIC_RUNNING.store(false, Ordering::Relaxed);
         }));
     }
     if routes.mic_to_mac {
@@ -596,6 +629,10 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
                     let pkt = rx.crypto.open(&buf[..n]);
                     if let Some((K_WIN_OUT, seq, s)) = &pkt {
                         rx.win.lock().unwrap().push(*seq, s);
+                        continue;
+                    }
+                    if let Some((K_WIN_HELLO, _, s)) = &pkt {
+                        note_win_hello(s);
                         continue;
                     }
                     if let Some((K_MIC, _, s)) = pkt {
@@ -621,6 +658,7 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
                             rx.mic.lock().unwrap().push(seq, &s);
                         }
                         Some((K_WIN_OUT, seq, s)) => rx.win.lock().unwrap().push(seq, &s),
+                        Some((K_WIN_HELLO, _, s)) => note_win_hello(&s),
                         _ => {}
                     }
                 }
@@ -641,8 +679,10 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
             let mut buf = [0u8; 4096];
             while !rx.stop.load(Ordering::Relaxed) {
                 let Ok((n, _)) = rx.sock.recv_from(&mut buf) else { continue };
-                if let Some((K_WIN_OUT, seq, s)) = rx.crypto.open(&buf[..n]) {
-                    rx.win.lock().unwrap().push(seq, &s);
+                match rx.crypto.open(&buf[..n]) {
+                    Some((K_WIN_OUT, seq, s)) => rx.win.lock().unwrap().push(seq, &s),
+                    Some((K_WIN_HELLO, _, s)) => note_win_hello(&s),
+                    _ => {}
                 }
             }
         }));
@@ -864,6 +904,98 @@ unsafe fn start_mic(sh: &Arc<Shared>, want: &str) -> Result<(MicOut, String), St
     }
     info!("audio: mic -> {name} at {rate} Hz");
     Ok((MicOut { dev, proc_id: pid, ctx }, name))
+}
+
+/// The Mac's default input (the headset microphone) captured for Windows.
+struct CapCtx {
+    sh: Arc<Shared>,
+    rs: Resampler,
+    mono: Vec<f32>,
+    acc: Vec<f32>,
+    frame: Vec<i16>,
+    seq: u64,
+}
+
+struct MicIn {
+    dev: AudioObjectID,
+    proc_id: IOProcID,
+    ctx: *mut CapCtx,
+}
+
+impl MicIn {
+    unsafe fn stop(self) {
+        AudioDeviceStop(self.dev, self.proc_id);
+        AudioDeviceDestroyIOProcID(self.dev, self.proc_id);
+        drop(Box::from_raw(self.ctx));
+        info!("audio: headset mic -> Windows off");
+    }
+}
+
+unsafe fn start_capture(sh: &Arc<Shared>) -> Result<MicIn, String> {
+    let dev = get_u32(SYSTEM, b"dIn ").unwrap_or(0);
+    if dev == 0 {
+        return Err("no input device".into());
+    }
+    let rate = get_f64(dev, b"nsrt").unwrap_or(48_000.0) as u32;
+    let ctx = Box::into_raw(Box::new(CapCtx {
+        sh: sh.clone(),
+        rs: Resampler::new(1, rate, RATE),
+        mono: Vec::with_capacity(4096),
+        acc: Vec::with_capacity(8192),
+        frame: vec![0; FRAMES],
+        seq: 0,
+    }));
+    let mut pid: IOProcID = std::ptr::null_mut();
+    let mut st = AudioDeviceCreateIOProcID(dev, cap_proc, ctx as _, &mut pid);
+    if st == 0 {
+        st = AudioDeviceStart(dev, pid);
+    }
+    if st != 0 {
+        drop(Box::from_raw(ctx));
+        return Err(format!("start ({st}); microphone permission?"));
+    }
+    info!("audio: headset mic (device {dev}, {rate} Hz) -> Windows on");
+    Ok(MicIn { dev, proc_id: pid, ctx })
+}
+
+unsafe extern "C" fn cap_proc(
+    _dev: AudioObjectID,
+    _now: *const c_void,
+    input: *const AudioBufferList,
+    _it: *const c_void,
+    _out: *mut AudioBufferList,
+    _ot: *const c_void,
+    client: *mut c_void,
+) -> OSStatus {
+    let c = &mut *(client as *mut CapCtx);
+    c.mono.clear();
+    let bufs = AudioBufferList::bufs(input);
+    match bufs {
+        [] => return 0,
+        [b] => {
+            let ch = b.channels.max(1) as usize;
+            let s = std::slice::from_raw_parts(b.data as *const f32, b.bytes as usize / 4);
+            for f in s.chunks_exact(ch) {
+                c.mono.push(f.iter().sum::<f32>() / ch as f32);
+            }
+        }
+        [b, ..] => {
+            // Non-interleaved: the first channel is enough for a voice.
+            let s = std::slice::from_raw_parts(b.data as *const f32, b.bytes as usize / 4);
+            c.mono.extend_from_slice(s);
+        }
+    }
+    let mono = std::mem::take(&mut c.mono);
+    c.rs.process(&mono, &mut c.acc);
+    c.mono = mono;
+    while c.acc.len() >= FRAMES {
+        for (d, s) in c.frame.iter_mut().zip(c.acc.drain(..FRAMES)) {
+            *d = f32_to_i16(s);
+        }
+        c.seq += 1;
+        let _ = c.sh.sock.send_to(&c.sh.crypto.seal(K_MAC_MIC, c.seq, &c.frame), c.sh.to);
+    }
+    0
 }
 
 /// Play Windows' sound on the Mac's output device (the headset).

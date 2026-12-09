@@ -297,6 +297,10 @@ html:not(.embedded) .sheet { border-radius: 14px; }
             <div class="grow"><span data-t="hs_where"></span><small id="hssub"></small></div>
             <div class="seg" id="hswhere"><button data-v="auto" data-t="hs_auto"></button><button data-v="win">Windows</button><button data-v="mac">Mac</button></div>
           </div>
+          <div class="row" id="hsmicrow" hidden>
+            <div class="grow"><span data-t="hs_mic"></span><small id="hsmicsub"></small></div>
+            <button class="btn small primary" id="vcbtn" data-t="install"></button>
+          </div>
           <div class="row stack" id="aoutrow">
             <div class="ico" style="background:#ff375f"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg></div>
             <div class="grow"><span data-t="headset"></span><small id="outsub"></small></div>
@@ -539,6 +543,8 @@ const STR = {
     cursor_here: "Cursor is here", click_to_switch: "Click a monitor to switch its input.",
     kbm_now: "Keyboard and mouse", kbm_sub: "Crossing at a screen edge always works",
     audio: "Sound", headset: "Headset sound", both: "Both",
+    hs_mic: "Headset microphone on Windows", hs_mic_need: "Needs the free VB-CABLE virtual cable (Windows asks for admin once)",
+    hs_mic_ok: "In Windows apps pick \"CABLE Output\" as the microphone", hs_mic_live: "Windows app is using the headset microphone",
     hs_where: "Headset is on", hs_auto: "Auto",
     hs_auto_sub: "Auto: a Bluetooth headset on the Mac counts as on the Mac", hs_win_sub: "Headset on the PC: Mac sound can be sent to it",
     hs_mac_sub: "Headset on the Mac: Mac sound stays there, Windows sound plays there too", hs_live: "Windows sound is playing in the Mac headset",
@@ -602,6 +608,8 @@ const STR = {
     cursor_here: "İmleç burada", click_to_switch: "Girişini değiştirmek için monitöre tıkla.",
     kbm_now: "Klavye ve fare", kbm_sub: "Ekran kenarından geçiş her zaman çalışır",
     audio: "Ses", headset: "Kulaklık sesi", both: "İkisi de",
+    hs_mic: "Kulaklık mikrofonu Windows'ta", hs_mic_need: "Ücretsiz VB-CABLE sanal kablosu gerekli (Windows bir kez yönetici izni sorar)",
+    hs_mic_ok: "Windows uygulamalarında mikrofon olarak \"CABLE Output\"u seç", hs_mic_live: "Bir Windows uygulaması kulaklık mikrofonunu kullanıyor",
     hs_where: "Kulaklık nerede", hs_auto: "Otomatik",
     hs_auto_sub: "Otomatik: Mac'e bağlı Bluetooth kulaklık varsa Mac'te sayılır", hs_win_sub: "Kulaklık PC'de: Mac sesi ona gönderilebilir",
     hs_mac_sub: "Kulaklık Mac'te: Mac sesi orada kalır, Windows sesi de orada çalar", hs_live: "Windows sesi Mac'teki kulaklıkta çalıyor",
@@ -774,6 +782,10 @@ function renderHome(here, mons) {
   seg($("hswhere"), HS, S.connected, (v) => send({ cmd: "headset", mode: v }));
   $("hssub").textContent = A.win_to_mac ? t("hs_live") : t({ auto: "hs_auto_sub", win: "hs_win_sub", mac: "hs_mac_sub" }[HS] || "hs_auto_sub");
   $("aoutrow").hidden = !!A.win_to_mac || HS === "mac";
+  $("hsmicrow").hidden = !A.win_to_mac;
+  $("hsmicsub").textContent = !A.vcable ? t("hs_mic_need") : (A.mac_mic_live ? t("hs_mic_live") : t("hs_mic_ok"));
+  $("vcbtn").hidden = !!A.vcable;
+  $("vcbtn").onclick = () => send({ cmd: "install_vbcable" });
   seg($("aout"), A.output, S.connected, (v) => send({ cmd: "audio", output: v }));
   seg($("amic"), A.mic, S.connected, (v) => send({ cmd: "audio", mic: v }));
   $("outsub").textContent = { mac: t("out_both"), maconly: t("out_maconly") }[A.output] || t("out_win");

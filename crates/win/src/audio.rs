@@ -42,6 +42,10 @@ static MIC_WANTED: AtomicBool = AtomicBool::new(false);
 static WIN_OUT_WANTED: AtomicBool = AtomicBool::new(false);
 pub static WIN_OUT_RUNNING: AtomicBool = AtomicBool::new(false);
 static HEADSET_SENT: Mutex<String> = Mutex::new(String::new());
+/// A Windows app records from VB-CABLE: ask the Mac for its headset mic.
+static WIN_APP_RECORDING: AtomicBool = AtomicBool::new(false);
+pub static MAC_MIC_LIVE: AtomicBool = AtomicBool::new(false);
+pub static VCABLE_PRESENT: AtomicBool = AtomicBool::new(false);
 
 fn tx() -> &'static Mutex<Sender<Cmd>> {
     TX.get_or_init(|| {
@@ -206,6 +210,10 @@ struct Engine {
     inp_on: bool,
     _loop: Option<cpal::Stream>,
     loop_on: bool,
+    _cable: Option<cpal::Stream>,
+    hello: Option<(Arc<UdpSocket>, Arc<Crypto>, Arc<Mutex<Option<SocketAddr>>>)>,
+    ticks: u32,
+    hello_seq: u64,
     rx_thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -218,12 +226,13 @@ impl Engine {
         let stop = Arc::new(AtomicBool::new(false));
         let mac_addr: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
         let jitter = Arc::new(Mutex::new(Jitter::new(2, cfg.buffer_ms)));
+        let mac_mic = Arc::new(Mutex::new(Jitter::new(1, cfg.buffer_ms)));
         let host = cpal::default_host();
 
         // Receiver: learns the Mac's address, feeds the jitter buffer.
         let rx_thread = {
-            let (sock, crypto, stop, mac_addr, jitter) =
-                (sock.clone(), crypto.clone(), stop.clone(), mac_addr.clone(), jitter.clone());
+            let (sock, crypto, stop, mac_addr, jitter, mac_mic) =
+                (sock.clone(), crypto.clone(), stop.clone(), mac_addr.clone(), jitter.clone(), mac_mic.clone());
             std::thread::Builder::new()
                 .name("audio-rx".into())
                 .spawn(move || {
@@ -239,7 +248,9 @@ impl Engine {
                                 MAC_HEARD.store(true, Ordering::Relaxed);
                             }
                         }
-                        if kind == K_MAC_OUT {
+                        if kind == K_MAC_MIC {
+                            mac_mic.lock().unwrap().push(seq, &s);
+                        } else if kind == K_MAC_OUT {
                             jitter.lock().unwrap().push(seq, &s);
                         } else if kind == K_HELLO {
                             MIC_WANTED.store(s.first().map_or(true, |&v| v != 0), Ordering::Relaxed);
@@ -333,13 +344,43 @@ impl Engine {
         // asks for it (sync_mic).
         let mut loop_stream = None;
         if cfg.headset != "win" {
-            match build_loopback(&host, &cfg.win_output_device, sock.clone(), crypto.clone(), mac_addr.clone()) {
+            // What Windows apps play = the default output device.
+            match build_loopback(&host, "", sock.clone(), crypto.clone(), mac_addr.clone()) {
                 Ok(s) => loop_stream = Some(s),
                 Err(e) => warn!("audio: Windows sound -> Mac unavailable: {e}"),
             }
         }
 
-        let mut e = Engine { stop, _out: out_stream, _inp: in_stream, inp_on: false, _loop: loop_stream, loop_on: false, rx_thread };
+        // Headset microphone on the Mac -> VB-CABLE ("CABLE Input").
+        let mut cable_stream = None;
+        if cfg.headset != "win" {
+            let dev = find_device(&host, crate::vcable::PLAY_NAME, false)
+                .filter(|d| d.name().map(|n| n.contains(crate::vcable::PLAY_NAME)).unwrap_or(false));
+            VCABLE_PRESENT.store(dev.is_some(), Ordering::Relaxed);
+            if let Some(dev) = dev {
+                match build_cable(&dev, mac_mic.clone()) {
+                    Ok(s) => {
+                        let _ = s.pause(); // runs only while the headset is on the Mac
+                        cable_stream = Some(s)
+                    }
+                    Err(e) => warn!("audio: VB-CABLE: {e}"),
+                }
+            }
+        }
+
+        let mut e = Engine {
+            stop,
+            _out: out_stream,
+            _inp: in_stream,
+            inp_on: false,
+            _loop: loop_stream,
+            loop_on: false,
+            _cable: cable_stream,
+            hello: Some((sock.clone(), crypto.clone(), mac_addr.clone())),
+            ticks: 0,
+            hello_seq: 0,
+            rx_thread,
+        };
         e.sync_mic();
         Ok(e)
     }
@@ -368,10 +409,28 @@ impl Engine {
 
     /// Send Windows' sound only while the Mac has the headset.
     fn sync_loop(&mut self) {
+        // Every 500 ms while the headset is on the Mac: tell the Mac whether
+        // a Windows app records from VB-CABLE (it opens its mic only then).
+        self.ticks += 1;
+        if self._cable.is_some() && WIN_OUT_WANTED.load(Ordering::Relaxed) && self.ticks % 10 == 0 {
+            let rec = crate::vcable::app_recording();
+            if rec != WIN_APP_RECORDING.swap(rec, Ordering::Relaxed) {
+                info!("audio: Windows app {} the headset microphone", if rec { "uses" } else { "no longer uses" });
+            }
+            if let Some((sock, crypto, addr)) = &self.hello {
+                if let Some(to) = *addr.lock().unwrap() {
+                    self.hello_seq += 1;
+                    let _ = sock.send_to(&crypto.seal(K_WIN_HELLO, self.hello_seq, &[rec as i16]), to);
+                }
+            }
+        }
         let Some(s) = self._loop.as_ref() else { return };
         let want = WIN_OUT_WANTED.load(Ordering::Relaxed);
         if want == self.loop_on {
             return;
+        }
+        if let Some(c) = self._cable.as_ref() {
+            let _ = if want { c.play().is_ok() } else { c.pause().is_ok() };
         }
         let r = if want { s.play().map_err(|e| e.to_string()) } else { s.pause().map_err(|e| e.to_string()) };
         if let Err(e) = r {
@@ -388,6 +447,9 @@ impl Engine {
         WIN_OUT_WANTED.store(false, Ordering::Relaxed);
         WIN_OUT_RUNNING.store(false, Ordering::Relaxed);
         self._loop = None;
+        self._cable = None;
+        WIN_APP_RECORDING.store(false, Ordering::Relaxed);
+        MAC_MIC_LIVE.store(false, Ordering::Relaxed);
         MIC_WANTED.store(false, Ordering::Relaxed);
         MIC_RUNNING.store(false, Ordering::Relaxed);
         MAC_HEARD.store(false, Ordering::Relaxed);
@@ -398,6 +460,37 @@ impl Engine {
         }
         info!("audio: stopped");
     }
+}
+
+/// Play the Mac headset microphone (mono) into VB-CABLE's input.
+fn build_cable(dev: &cpal::Device, mic: Arc<Mutex<Jitter>>) -> Result<cpal::Stream, String> {
+    let sc = dev.default_output_config().map_err(|e| e.to_string())?;
+    let ch = sc.channels() as usize;
+    let rate = sc.sample_rate().0;
+    let config: cpal::StreamConfig = sc.config();
+    let mut rs = Resampler::new(1, RATE, rate);
+    let mut pending: Vec<f32> = Vec::new();
+    let mut tmp16 = vec![0i16; FRAMES];
+    let mut tmpf = Vec::with_capacity(FRAMES);
+    let mut mixed = Vec::new();
+    let fill = move |out: &mut [f32]| {
+        let frames = out.len() / ch;
+        while pending.len() < frames {
+            let live = mic.lock().unwrap().pull(&mut tmp16);
+            MAC_MIC_LIVE.store(live, Ordering::Relaxed);
+            tmpf.clear();
+            tmpf.extend(tmp16.iter().map(|&s| i16_to_f32(s)));
+            rs.process(&tmpf, &mut pending);
+        }
+        mixed.clear();
+        remix(&pending[..frames], 1, ch, &mut mixed);
+        out.copy_from_slice(&mixed[..frames * ch]);
+        pending.drain(..frames);
+    };
+    let s = build_output(dev, &config, sc.sample_format(), fill)?;
+    s.play().map_err(|e| e.to_string())?;
+    info!("audio: Mac headset mic -> {} ({} Hz, {} ch)", dev.name().unwrap_or_default(), rate, ch);
+    Ok(s)
 }
 
 /// Loopback capture of a Windows output device (what Windows plays),

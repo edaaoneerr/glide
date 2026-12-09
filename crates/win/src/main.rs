@@ -31,6 +31,8 @@ mod install;
 #[cfg(windows)]
 mod mute;
 #[cfg(windows)]
+mod vcable;
+#[cfg(windows)]
 mod net_host;
 #[cfg(windows)]
 mod panel;
