@@ -479,9 +479,7 @@ pub fn install_mic_driver(
         match &r {
             Ok(()) => {
                 info!("mic driver installed");
-                if let Some((rt, k, p, b, m)) = LAST.lock().unwrap().clone() {
-                    apply(rt, &k, p, b, &m);
-                }
+                reapply();
             }
             Err(e) => warn!("mic driver install: {e}"),
         }
@@ -549,7 +547,11 @@ pub fn set_headset_mode(mode: String) {
 }
 
 fn reapply() {
-    if let Some((rt, k, p, b, m)) = LAST.lock().unwrap().clone() {
+    // Clone first: an `if let` on the guard would hold LAST locked while
+    // apply() locks it again (self-deadlock: Mac audio froze after the
+    // first headset change).
+    let last = LAST.lock().unwrap().clone();
+    if let Some((rt, k, p, b, m)) = last {
         apply(rt, &k, p, b, &m);
     }
 }
@@ -570,6 +572,10 @@ fn headset_here() -> (AudioObjectID, bool) {
 
 /// Apply routes from the host.
 pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: &str) {
+    // One at a time: each Audio message spawns an apply; two racing ones
+    // left an engine (with its tap) running unseen.
+    static APPLYING: Mutex<()> = Mutex::new(());
+    let _one = APPLYING.lock().unwrap_or_else(|e| e.into_inner());
     *LAST.lock().unwrap() = Some((routes.clone(), key.to_vec(), port, buffer_ms, mic_device.to_string()));
     halt();
     let watch_headset = HEADSET_MODE.lock().unwrap().as_str() != "win";
