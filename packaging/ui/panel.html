@@ -583,7 +583,7 @@ const STR = {
     pin: "Always show on the taskbar", pin_sub: "The monkvm icon stays next to the clock instead of under the ^ arrow",
     macin: "Mac's own mouse and keyboard cross to Windows", macin_sub: "Push the Mac's trackpad, mouse or keyboard cursor past the edge toward a monitor that shows Windows and they drive Windows. Touching the Windows mouse or coming back ends it.",
     power: "Turn monitors off together", power_sub: "When you are away, both computers turn their displays off, so a monitor wired to both really goes dark (good for OLED). Any input wakes both.",
-    macsleep: "Mac sleep", macsleep_awake: "While connected and monitors turn off together, the Mac does not go to sleep on its own: its screen just goes dark and your mouse wakes it.", macsleep_asleep: "The Mac is not connected (asleep?). Waking it over the network works only if \"Wake for network access\" is on, and often not over Wi-Fi.", macsleep_btn: "Sleep", macwake_btn: "Try to wake",
+    macsleep: "Mac sleep", macsleep_awake: "While connected the Mac never goes into real sleep: \"Sleep\" turns its screens off, and they come back when you switch a monitor to the Mac (or move the mouse while a monitor shows the Mac).", macsleep_asleep: "The Mac is not connected (asleep?). Waking it over the network works only if \"Wake for network access\" is on, and often not over Wi-Fi.", macsleep_btn: "Sleep", macwake_btn: "Try to wake",
     power_off: "Off", power_win: "Windows timer", power_custom: "Custom", power_after: "After this long without input on either computer", min: "min",
     test_t: "Sound test", test_sub_win: "Devices, live microphone level, hear yourself, test sound", test_sub_mac: "Mac devices, live microphone level, hear yourself, test sound", test_start: "Open",
     t_output: "Output", t_input: "Input", t_name: "Name", t_type: "Type", t_level: "Input level", t_recv: "From Windows", t_send: "Sent to the Mac",
@@ -649,7 +649,7 @@ const STR = {
     pin: "Görev çubuğunda hep göster", pin_sub: "monkvm simgesi ^ okunun altına gizlenmez, saatin yanında durur",
     macin: "Mac'in kendi faresi ve klavyesi Windows'a geçsin", macin_sub: "Mac'in trackpad'i, faresi ya da klavyesi, imleci Windows'u gösteren monitöre doğru kenardan itince Windows'u kullanır. Windows faresine dokununca ya da geri dönünce biter.",
     power: "Monitörleri birlikte kapat", power_sub: "Uzaktayken iki bilgisayar da ekranlarını kapatır; iki bilgisayara bağlı monitör de gerçekten kararır (OLED için iyi). Herhangi bir girdi ikisini de uyandırır.",
-    macsleep: "Mac'in uykusu", macsleep_awake: "Bağlıyken ve monitörler birlikte kapanırken Mac kendi kendine uyumaz: sadece ekranı kararır, Windows faresiyle uyanır.", macsleep_asleep: "Mac bağlı değil (uyuyor olabilir). Ağdan uyandırma yalnızca Mac'te \"Ağ erişimi için uyandır\" açıksa çalışır, Wi-Fi'da çoğu zaman çalışmaz.", macsleep_btn: "Uyut", macwake_btn: "Uyandırmayı dene",
+    macsleep: "Mac'in uykusu", macsleep_awake: "Bağlıyken Mac gerçek uykuya girmez: \"Uyut\" ekranlarını kapatır; bir monitörü Mac'e geçirince (ya da Mac'te bir monitör varken fareyi oynatınca) yeniden açılır.", macsleep_asleep: "Mac bağlı değil (uyuyor olabilir). Ağdan uyandırma yalnızca Mac'te \"Ağ erişimi için uyandır\" açıksa çalışır, Wi-Fi'da çoğu zaman çalışmaz.", macsleep_btn: "Uyut", macwake_btn: "Uyandırmayı dene",
     power_off: "Kapalı", power_win: "Windows süresi", power_custom: "Özel", power_after: "İki bilgisayarda da bu kadar süre girdi olmazsa", min: "dk",
     test_t: "Ses testi", test_sub_win: "Cihazlar, canlı mikrofon seviyesi, kendini dinle, test sesi", test_sub_mac: "Mac cihazları, canlı mikrofon seviyesi, kendini dinle, test sesi", test_start: "Aç",
     t_output: "Çıkış", t_input: "Giriş", t_name: "Ad", t_type: "Tür", t_level: "Giriş seviyesi", t_recv: "Windows'tan gelen", t_send: "Mac'e giden",
@@ -1103,7 +1103,7 @@ function renderSettings(here) {
   }
   $("macsleeprow").hidden = here !== "win";
   if (here === "win") {
-    $("macsleepsub").textContent = S.connected ? (PW && PW.mode !== "off" ? t("macsleep_awake") : "") : t("macsleep_asleep");
+    $("macsleepsub").textContent = S.connected ? t("macsleep_awake") : t("macsleep_asleep");
     $("macsleepbtn").textContent = t(S.connected ? "macsleep_btn" : "macwake_btn");
     $("macsleepbtn").onclick = () => send({ cmd: S.connected ? "mac_sleep" : "mac_wake" });
   }

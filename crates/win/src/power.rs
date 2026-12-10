@@ -128,9 +128,13 @@ pub fn run(shared: Arc<Shared>) {
             }
             shared.send(HostMsg::Power { on: false, idle_secs: secs.min(120) });
         } else if asleep && idle < 3000 {
-            info!("power: input, displays on");
             ASLEEP.store(false, Ordering::Relaxed);
-            shared.send(HostMsg::Power { on: true, idle_secs: 0 });
+            if crate::hub::mac_needed(&shared) {
+                info!("power: input, displays on (Mac too: a monitor shows it)");
+                shared.send(HostMsg::Power { on: true, idle_secs: 0 });
+            } else {
+                info!("power: input, Windows displays on (no monitor needs the Mac)");
+            }
             shared.event(crate::shared::Event::DisplaysWoke { by: monkvm_core::layout::Computer::Win });
         }
     }
@@ -142,8 +146,10 @@ pub fn run(shared: Arc<Shared>) {
 /// feature is on: the Mac's displays still go dark with Windows', and the
 /// Windows mouse wakes them.  A Mac in real sleep drops the connection and
 /// can only be woken over the network (best effort, see `wake_mac`).
-pub fn keep_awake(shared: &Arc<Shared>) -> bool {
-    shared.cfg.read().unwrap().power.mode != "off"
+pub fn keep_awake(_shared: &Arc<Shared>) -> bool {
+    // Always while connected: a Mac in real sleep cannot be woken from here
+    // (MacBooks on Wi-Fi ignore Wake-on-LAN); its displays still go dark.
+    true
 }
 
 pub fn send_keep_awake(shared: &Arc<Shared>) {

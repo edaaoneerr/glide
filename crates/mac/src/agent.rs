@@ -183,6 +183,7 @@ pub fn set_network(host: String, key: String) {
 
 pub fn run() {
     crate::micbridge::start();
+    crate::power::watch_displays();
     let a = get();
     unsafe {
         pthread_set_qos_class_self_np(0x21, 0); // QOS_CLASS_USER_INTERACTIVE
@@ -262,6 +263,7 @@ fn session(host: &str, key: &[u8; 32], hb: u64) -> Result<(), String> {
     if !crate::ui::accessibility_ok(false) {
         let _ = writer.send_msg(&AgentMsg::PermissionMissing { what: "Erişilebilirlik (Accessibility)".into() });
     }
+    crate::power::reset_report();
     *a.writer.lock().unwrap() = Some(writer);
     crate::audio::set_host_ip(Some(addr.ip()));
     info!("connected to {host}");

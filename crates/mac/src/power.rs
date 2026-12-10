@@ -10,6 +10,45 @@ use std::time::Duration;
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
+    fn CGGetOnlineDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+    fn CGDisplayIsAsleep(display: u32) -> u32;
+}
+
+/// True when every display of the Mac is asleep (dark).
+pub fn displays_asleep() -> bool {
+    let mut ids = [0u32; 16];
+    let mut n = 0u32;
+    unsafe {
+        if CGGetOnlineDisplayList(16, ids.as_mut_ptr(), &mut n) != 0 || n == 0 {
+            return false;
+        }
+        ids[..n as usize].iter().all(|&d| CGDisplayIsAsleep(d) != 0)
+    }
+}
+
+/// 0 = awake, 1 = asleep, 2 = not reported on this connection yet.
+static REPORTED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+/// A new connection: report the displays' state again.
+pub fn reset_report() {
+    REPORTED.store(2, Ordering::Relaxed);
+}
+
+/// Tell Windows when the Mac's displays go dark or light up again (its
+/// monitors then switch inputs by themselves).  One cheap check a second.
+pub fn watch_displays() {
+    std::thread::Builder::new()
+        .name("display-watch".into())
+        .spawn(|| loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let asleep = displays_asleep() as u8;
+            if REPORTED.load(Ordering::Relaxed) != asleep && agent::get().writer.lock().unwrap().is_some() {
+                REPORTED.store(asleep, Ordering::Relaxed);
+                info!("power: displays {}", if asleep == 1 { "asleep" } else { "awake" });
+                agent::send(AgentMsg::UiCommand { json: format!(r#"{{"cmd":"mac_displays","asleep":{}}}"#, asleep == 1) });
+            }
+        })
+        .ok();
 }
 
 static SLEPT: AtomicBool = AtomicBool::new(false);
@@ -22,7 +61,8 @@ fn idle_secs() -> f64 {
 
 pub fn handle(on: bool, idle_needed: u32) {
     if on {
-        if SLEPT.swap(false, Ordering::Relaxed) {
+        // Also when they went dark by the Mac's own display-sleep timer.
+        if SLEPT.swap(false, Ordering::Relaxed) || displays_asleep() {
             info!("power: waking displays");
             let _ = Command::new("/usr/bin/caffeinate").args(["-u", "-t", "2"]).spawn();
         }

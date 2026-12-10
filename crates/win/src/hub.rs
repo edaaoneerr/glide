@@ -72,6 +72,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 crate::audio::apply(&shared);
                 // Inputs may have changed while the Mac was away.
                 mac_gone_at = None;
+                MAC_DARK.store(false, Ordering::Relaxed);
                 detect_sources(&shared, false);
                 crate::power::send_keep_awake(&shared);
                 crate::power::learn_mac_hw(&shared, &peer);
@@ -90,6 +91,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 shared.tray_refresh();
                 mac_gone_at = Some(Instant::now());
                 gone_poll = Instant::now();
+                *PENDING_SINCE.lock().unwrap() = None;
             }
             Some(Event::Agent(m)) => {
                 last_seen = Instant::now();
@@ -130,6 +132,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 }
             }
         }
+        pending_timeout(&shared);
         if let Some((t, stage, by)) = woke_at {
             if stage == 0 && t.elapsed() >= Duration::from_secs(4) {
                 woke_at = Some((t, 1, by));
@@ -176,6 +179,15 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 sh.send(HostMsg::DiagRequest);
             });
             info!("microphone self-test: tone for 4 s");
+        }
+        // Mac-sleep self-test (support/testing): "Sleep" -> monitors parked on
+        // Windows -> switch the first monitor to the Mac -> it wakes and the
+        // monitor goes back.  Result in powertest.txt.
+        let pt = shared.dir.join("powertest.request");
+        if pt.exists() {
+            let _ = std::fs::remove_file(&pt);
+            let sh = shared.clone();
+            std::thread::spawn(move || power_selftest(&sh));
         }
         let req = shared.dir.join("diag.request");
         if req.exists() {
@@ -446,6 +458,7 @@ pub fn execute(shared: &Arc<Shared>, a: &Action) {
     // 1. Monitors (slow, parallel, off this thread).
     if !changed.is_empty() {
         crate::save_state(shared);
+        let changed = defer_mac_switches(shared, changed);
         switch_monitors(shared, changed);
         crate::arrange::after_switch(shared);
     }
@@ -533,6 +546,187 @@ fn switch_monitors(shared: &Arc<Shared>, changed: Vec<(usize, Computer)>) {
     });
 }
 
+// ------------------------------------------- Mac displays dark / light --
+//
+// A monitor with automatic input selection leaves the Mac's input as soon as
+// the Mac's picture goes away (display sleep, system sleep) and shows
+// Windows; its DDC input value keeps saying "Mac" (ASUS) or nothing (LG), so
+// it cannot be read back.  The Mac reports its displays going dark/light
+// (`mac_displays`): dark -> its monitors count as Windows ("parked", so the
+// cursor can enter them); light again -> parked monitors go back to the Mac.
+
+static MAC_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Monitors (by name) to give back to the Mac when its displays light up.
+static PARKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Switches to the Mac waiting for its displays to wake (asked at).
+static PENDING_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Does anything wait for the Mac's picture (wake it with Windows)?
+pub fn mac_needed(shared: &Arc<Shared>) -> bool {
+    if !PARKED.lock().unwrap().is_empty() || shared.control() == Computer::Mac {
+        return true;
+    }
+    let w = shared.world.lock().unwrap();
+    w.sources.iter().any(|s| *s == Some(Computer::Mac))
+}
+
+/// Mac monitors -> Windows in the model (they show Windows now by
+/// themselves).  `remember`: give them back when the Mac lights up again.
+pub fn park_mac_monitors(shared: &Arc<Shared>, remember: bool) {
+    let names: Vec<String> = {
+        let mut w = shared.world.lock().unwrap();
+        let mut v = Vec::new();
+        for i in 0..w.monitors.len() {
+            if w.monitors[i].fixed.is_none() && w.sources[i] == Some(Computer::Mac) {
+                w.sources[i] = Some(Computer::Win);
+                v.push(w.monitors[i].name.clone());
+            }
+        }
+        v
+    };
+    {
+        let mut p = PARKED.lock().unwrap();
+        if remember {
+            for n in &names {
+                if !p.contains(n) {
+                    p.push(n.clone());
+                }
+            }
+        } else {
+            p.clear();
+        }
+    }
+    if names.is_empty() {
+        return;
+    }
+    info!("Mac dark: {:?} now count as Windows{}", names, if remember { " (back to the Mac when it wakes)" } else { "" });
+    crate::save_state(shared);
+    send_visible(shared);
+    if shared.control() == Computer::Mac {
+        shared.input(InputCmd::GoLocal { point: None });
+    }
+    shared.input(InputCmd::Refresh);
+    shared.tray_refresh();
+}
+
+/// The Mac's displays are lit: switch parked / waiting monitors to it.
+fn unpark_mac_monitors(shared: &Arc<Shared>) {
+    let names: Vec<String> = std::mem::take(&mut *PARKED.lock().unwrap());
+    *PENDING_SINCE.lock().unwrap() = None;
+    if names.is_empty() {
+        return;
+    }
+    let list: Vec<(usize, Computer)> = {
+        let mut w = shared.world.lock().unwrap();
+        let mut v = Vec::new();
+        for n in &names {
+            if let Some(i) = w.monitor_index(n) {
+                w.sources[i] = Some(Computer::Mac);
+                v.push((i, Computer::Mac));
+            }
+        }
+        v
+    };
+    info!("Mac awake: {:?} back to the Mac", names);
+    crate::save_state(shared);
+    switch_monitors(shared, list);
+    send_visible(shared);
+    shared.input(InputCmd::Refresh);
+    shared.tray_refresh();
+}
+
+/// Called by `execute` for monitors the person sends to the Mac: if the
+/// Mac's displays are dark, wake them first and switch once they are lit
+/// (a monitor switched to a dark input jumps straight back).  Returns the
+/// monitors to switch now.
+fn defer_mac_switches(shared: &Arc<Shared>, changed: Vec<(usize, Computer)>) -> Vec<(usize, Computer)> {
+    let names: Vec<String> = {
+        let w = shared.world.lock().unwrap();
+        changed.iter().map(|(i, _)| w.monitors[*i].name.clone()).collect()
+    };
+    let mut p = PARKED.lock().unwrap();
+    // A monitor the person moved is no longer waiting for anything...
+    p.retain(|n| !names.contains(n));
+    if !MAC_DARK.load(Ordering::Relaxed) || !shared.connected() {
+        return changed;
+    }
+    // ...unless it goes to the dark Mac: wait for the Mac to light up.
+    let mut now = Vec::new();
+    let mut waiting = false;
+    for (k, (i, to)) in changed.into_iter().enumerate() {
+        if to == Computer::Mac {
+            p.push(names[k].clone());
+            waiting = true;
+        } else {
+            now.push((i, to));
+        }
+    }
+    if waiting {
+        info!("Mac displays dark: waking them, switching {:?} when lit", p);
+        shared.send(HostMsg::Power { on: true, idle_secs: 0 });
+        *PENDING_SINCE.lock().unwrap() = Some(Instant::now());
+    }
+    now
+}
+
+fn power_selftest(shared: &Arc<Shared>) {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let snap = |sh: &Arc<Shared>| {
+        let w = sh.world.lock().unwrap();
+        format!(
+            "sources {:?} dark {} parked {:?} pending {} connected {}",
+            w.monitors.iter().map(|m| m.name.clone()).zip(w.sources.iter().map(|s| s.map(|c| c.name()))).collect::<Vec<_>>(),
+            MAC_DARK.load(Ordering::Relaxed),
+            PARKED.lock().unwrap().clone(),
+            PENDING_SINCE.lock().unwrap().is_some(),
+            sh.connected()
+        )
+    };
+    let wait = |what: &str, secs: u64, f: &dyn Fn() -> bool| -> String {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(secs) {
+            if f() {
+                return format!("{what}: yes after {} ms", t.elapsed().as_millis());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        format!("{what}: NO within {secs} s")
+    };
+    let _ = writeln!(out, "start: {}", snap(shared));
+    let target = {
+        let w = shared.world.lock().unwrap();
+        (0..w.monitors.len()).find(|&i| w.monitors[i].fixed.is_none() && w.sources[i] == Some(Computer::Mac)).or((0..w.monitors.len()).find(|&i| w.monitors[i].fixed.is_none()))
+    };
+    let Some(mi) = target else {
+        let _ = std::fs::write(shared.dir.join("powertest.txt"), "no switchable monitor\n");
+        return;
+    };
+    ui_command(shared, &serde_json::json!({"cmd": "mac_sleep"}), false);
+    let _ = writeln!(out, "sleep sent: {}", snap(shared));
+    let _ = writeln!(out, "{}", wait("Mac reported dark", 15, &|| MAC_DARK.load(Ordering::Relaxed)));
+    let _ = writeln!(out, "after dark: {}", snap(shared));
+    std::thread::sleep(Duration::from_secs(3));
+    ui_command(shared, &serde_json::json!({"cmd": "source", "mon": mi, "to": "mac"}), false);
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = writeln!(out, "switch monitor {mi} to Mac asked: {}", snap(shared));
+    let _ = writeln!(out, "{}", wait("Mac reported awake", 15, &|| !MAC_DARK.load(Ordering::Relaxed)));
+    std::thread::sleep(Duration::from_millis(1500));
+    let _ = writeln!(out, "end: {}", snap(shared));
+    info!("power self-test done");
+    let _ = std::fs::write(shared.dir.join("powertest.txt"), out);
+}
+
+/// Hub tick: a wake that never got reported (older Mac build): switch anyway.
+fn pending_timeout(shared: &Arc<Shared>) {
+    let late = PENDING_SINCE.lock().unwrap().map_or(false, |t| t.elapsed() > Duration::from_secs(6));
+    if late {
+        info!("Mac displays did not report waking: switching anyway");
+        MAC_DARK.store(false, Ordering::Relaxed);
+        unpark_mac_monitors(shared);
+    }
+}
+
 /// After the displays woke (input on `woke_by`): monitors with automatic
 /// input selection may have jumped to `woke_by`, whose picture came back
 /// first.  Switch the ones that should show the other computer back to it.
@@ -607,6 +801,11 @@ pub fn detect_sources_ext(shared: &Arc<Shared>, verbose: bool, mac_long_gone: bo
             if w.monitor_index(&mc.name).map_or(false, |i| w.sources[i] == Some(Computer::Mac)) {
                 info!("{}: the Mac is gone (input read {:?}) -> Windows", mc.name, got);
                 got = Some(Computer::Win);
+                // Back to the Mac once it is awake again (it reports that).
+                let mut p = PARKED.lock().unwrap();
+                if !p.contains(&mc.name) {
+                    p.push(mc.name.clone());
+                }
             }
         }
         if let Some(c) = got {
@@ -985,8 +1184,22 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
         }
         "mac_sleep" => {
             if shared.connected() {
-                info!("power: putting the Mac to sleep");
-                shared.send(HostMsg::SleepNow);
+                // Displays off, the Mac itself stays awake (connected), so a
+                // hotkey/panel switch to the Mac can light it up again.  Its
+                // monitors fall back to Windows; nothing waits for the Mac.
+                info!("power: Mac displays off (panel)");
+                park_mac_monitors(shared, false);
+                shared.send(HostMsg::Power { on: false, idle_secs: 0 });
+            }
+        }
+        "mac_displays" => {
+            let asleep = v["asleep"].as_bool().unwrap_or(false);
+            MAC_DARK.store(asleep, Ordering::Relaxed);
+            info!("Mac displays {}", if asleep { "asleep" } else { "awake" });
+            if asleep {
+                park_mac_monitors(shared, true);
+            } else {
+                unpark_mac_monitors(shared);
             }
         }
         "mac_wake" => {
