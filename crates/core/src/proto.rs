@@ -61,6 +61,9 @@ pub enum HostMsg {
     KeepAwake { on: bool },
     /// Put the Mac to sleep now (panel button on Windows).  (>= 0.1.71)
     SleepNow,
+    /// Install this monkvm version on the Mac (same as its panel's update
+    /// button), so both sides can be updated from Windows.  (>= 0.1.75)
+    UpdateTo { version: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -39,7 +39,7 @@ pub static MIC_RUNNING: AtomicBool = AtomicBool::new(false);
 static MIC_WANTED: AtomicBool = AtomicBool::new(false);
 /// The headset is on the Mac (from the Mac's keepalive): Windows' own sound
 /// is captured (loopback) and sent there.  Only then.
-static WIN_OUT_WANTED: AtomicBool = AtomicBool::new(false);
+pub static WIN_OUT_WANTED: AtomicBool = AtomicBool::new(false);
 pub static WIN_OUT_RUNNING: AtomicBool = AtomicBool::new(false);
 static HEADSET_SENT: Mutex<String> = Mutex::new(String::new());
 /// A Windows app records from VB-CABLE: ask the Mac for its headset mic.
@@ -91,6 +91,13 @@ pub static MIC_TONE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32
 
 pub fn apply(shared: &Arc<Shared>) {
     let mut cfg = shared.cfg.read().unwrap().audio.clone();
+    // Everything crosses over automatically: no settings.  The headset is
+    // where it is plugged in (a Bluetooth headset on the Mac = on the Mac,
+    // decided by the Mac); both computers' sound reaches it, its microphone
+    // is offered to both.  Old saved choices are ignored.
+    cfg.output = "mac".into();
+    cfg.mic = "mac".into();
+    cfg.headset = "auto".into();
     let routes = if shared.connected() { cfg.routes() } else { Routes::default() };
     if !shared.connected() {
         cfg.headset = "win".into(); // nothing to listen for
@@ -262,8 +269,18 @@ impl Engine {
         };
 
         let mut out_stream = None;
-        if r.out_to_mac {
-            let dev = find_device(&host, &cfg.win_output_device, false).ok_or("no output device")?;
+        let bt_out = crate::vcable::bluetooth_names(false);
+        let bt_in = crate::vcable::bluetooth_names(true);
+        let is_bt = |d: &cpal::Device, bt: &[String]| d.name().map(|n| bt.iter().any(|b| *b == n)).unwrap_or(false);
+        let out_dev = if r.out_to_mac { find_device(&host, &cfg.win_output_device, false) } else { None };
+        let out_dev = match out_dev {
+            Some(d) if is_bt(&d, &bt_out) && cfg.win_output_device.trim().is_empty() => {
+                info!("audio: {} is Bluetooth (may be the Mac's headset): not opened", d.name().unwrap_or_default());
+                None
+            }
+            d => d,
+        };
+        if let Some(dev) = out_dev {
             let sc = dev.default_output_config().map_err(|e| e.to_string())?;
             let ch = sc.channels() as usize;
             let rate = sc.sample_rate().0;
@@ -294,8 +311,15 @@ impl Engine {
         }
 
         let mut in_stream = None;
-        if r.mic_to_mac {
-            let dev = find_device(&host, &cfg.win_input_device, true).ok_or("no input device")?;
+        let in_dev = if r.mic_to_mac { find_device(&host, &cfg.win_input_device, true) } else { None };
+        let in_dev = match in_dev {
+            Some(d) if is_bt(&d, &bt_in) && cfg.win_input_device.trim().is_empty() => {
+                info!("audio: {} is Bluetooth (may be the Mac's headset): not opened", d.name().unwrap_or_default());
+                None
+            }
+            d => d,
+        };
+        if let Some(dev) = in_dev {
             let sc = dev.default_input_config().map_err(|e| e.to_string())?;
             let ch = sc.channels() as usize;
             let rate = sc.sample_rate().0;
@@ -526,6 +550,7 @@ fn build_loopback(
             }
             seq += 1;
             let _ = sock.send_to(&crypto.seal(K_WIN_OUT, seq, &frame16), to);
+            LOOP_SENT.fetch_add(1, Ordering::Relaxed);
         }
     };
     // cpal: an input stream on an output device is a WASAPI loopback capture.
@@ -640,4 +665,66 @@ pub fn inputs_json() -> serde_json::Value {
 pub fn outputs_json() -> serde_json::Value {
     let (names, def) = OUTPUTS.lock().unwrap().clone();
     serde_json::json!({ "list": names, "default": def })
+}
+
+/// Windows-sound packets sent to the Mac (diagnostics / sound test).
+pub static LOOP_SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn mac_headset_line(shared: &Arc<Shared>) -> String {
+    let p = shared.dir.join("diag-mac.txt");
+    let _ = std::fs::remove_file(&p);
+    shared.send(HostMsg::DiagRequest);
+    let t = std::time::Instant::now();
+    while t.elapsed() < Duration::from_secs(6) {
+        std::thread::sleep(Duration::from_millis(200));
+        if let Ok(s) = std::fs::read_to_string(&p) {
+            return s.lines().find(|l| l.starts_with("headset:")).unwrap_or("headset: (no headset line: Mac build too old?)").to_string();
+        }
+    }
+    "headset: (no answer from the Mac)".into()
+}
+
+/// End-to-end sound test (soundtest.request): a quiet 2.5 s tone on
+/// Windows' default output; the Mac reports what it received and played
+/// through its headset before and during the tone.  Result: soundtest.txt.
+pub fn sound_selftest(shared: &Arc<Shared>) {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(out, "connected {}  headset on Mac (Mac says) {}  loopback running {}", shared.connected(), WIN_OUT_WANTED.load(Ordering::Relaxed), WIN_OUT_RUNNING.load(Ordering::Relaxed));
+    let _ = writeln!(out, "before: {}", mac_headset_line(shared));
+    let sent0 = LOOP_SENT.load(Ordering::Relaxed);
+    let host = cpal::default_host();
+    let stream = (|| -> Result<cpal::Stream, String> {
+        let dev = host.default_output_device().ok_or("no default output")?;
+        let sc = dev.default_output_config().map_err(|e| e.to_string())?;
+        let ch = sc.channels() as usize;
+        let rate = sc.sample_rate().0 as f32;
+        let _ = writeln!(out, "tone on Windows default output: {}", dev.name().unwrap_or_default());
+        let mut ph = 0f32;
+        let s = build_output(&dev, &sc.config(), sc.sample_format(), move |o: &mut [f32]| {
+            for f in o.chunks_mut(ch) {
+                ph = (ph + 660.0 / rate) % 1.0;
+                let v = (ph * std::f32::consts::TAU).sin() * 0.15;
+                for x in f.iter_mut() {
+                    *x = v;
+                }
+            }
+        })?;
+        s.play().map_err(|e| e.to_string())?;
+        Ok(s)
+    })();
+    match &stream {
+        Ok(_) => {
+            std::thread::sleep(Duration::from_millis(700));
+            let _ = writeln!(out, "during tone: {}", mac_headset_line(shared));
+        }
+        Err(e) => {
+            let _ = writeln!(out, "tone failed: {e}");
+        }
+    }
+    drop(stream);
+    let _ = writeln!(out, "Windows sound packets sent to the Mac during the test: {}", LOOP_SENT.load(Ordering::Relaxed) - sent0);
+    let _ = writeln!(out, "PASS if 'during tone' shows packets rising, peak > 1000 and played peak > 20/1000 while on_mac is true");
+    info!("sound self-test done");
+    let _ = std::fs::write(shared.dir.join("soundtest.txt"), out);
 }

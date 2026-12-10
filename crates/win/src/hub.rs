@@ -34,8 +34,8 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
     let mut woke_at: Option<(Instant, u8, Computer)> = None;
 
     refresh_win_displays(&shared);
-    // The monitors may have been switched while we were not running.
-    detect_sources(&shared, true);
+    // No DDC read-back of inputs (monitors report the selected input, not
+    // the shown one): state.toml holds what monkvm last did.
     loop {
         let ev = match rx.recv_timeout(hb) {
             Ok(e) => Some(e),
@@ -73,7 +73,6 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 // Inputs may have changed while the Mac was away.
                 mac_gone_at = None;
                 MAC_DARK.store(false, Ordering::Relaxed);
-                detect_sources(&shared, false);
                 crate::power::send_keep_awake(&shared);
                 crate::power::learn_mac_hw(&shared, &peer);
             }
@@ -127,31 +126,37 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
             if t.elapsed() > Duration::from_millis(400) {
                 display_change_at = None;
                 refresh_win_displays(&shared);
-                if shared.cfg.read().unwrap().detect.on_display_change && own_switch_at.elapsed() > Duration::from_secs(3) {
-                    detect_sources(&shared, false);
-                }
+                // No DDC re-read here: USB/Bluetooth plugging re-enumerates
+                // displays, and monitors report their *selected* input, not
+                // the one shown (ASUS), so a re-read flipped monitors wrongly.
+                let _ = own_switch_at;
             }
         }
         pending_timeout(&shared);
         if let Some((t, stage, by)) = woke_at {
-            if stage == 0 && t.elapsed() >= Duration::from_secs(4) {
-                woke_at = Some((t, 1, by));
-                reassert_sources(&shared, by);
-                own_switch_at = Instant::now();
-            } else if stage == 1 && t.elapsed() >= Duration::from_secs(9) {
+            // Only when the Mac woke first (Windows' monitors may have jumped
+            // to it).  The Mac's own monitors follow its dark/light reports;
+            // DDC read-back is useless (ASUS reports the selected input).
+            let _ = stage;
+            if t.elapsed() >= Duration::from_secs(4) {
                 woke_at = None;
-                detect_sources(&shared, true);
+                if by == Computer::Mac {
+                    reassert_sources(&shared, by);
+                    own_switch_at = Instant::now();
+                }
             }
         }
         if let Some(t) = mac_gone_at {
             let on_mac = shared.world.lock().unwrap().sources.iter().any(|s| *s == Some(Computer::Mac));
             if shared.connected() || !on_mac || t.elapsed() > Duration::from_secs(120) {
                 mac_gone_at = None;
-            } else if gone_poll.elapsed() >= Duration::from_secs(3) {
-                gone_poll = Instant::now();
-                // Short network hiccups reconnect within ~4 s: only guess
-                // for unreadable monitors once the Mac is really away.
-                detect_sources_ext(&shared, false, t.elapsed() >= Duration::from_secs(10));
+            } else if t.elapsed() >= Duration::from_secs(10) {
+                // Short network hiccups reconnect within ~4 s.  Gone longer:
+                // its monitors show Windows by themselves; back to the Mac
+                // once it reports its displays lit again.
+                let _ = gone_poll;
+                mac_gone_at = None;
+                park_mac_monitors(&shared, true);
             }
         }
         if poll > 0 && last_poll.elapsed() >= Duration::from_secs(poll) && own_switch_at.elapsed() > Duration::from_secs(3) {
@@ -183,6 +188,21 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
         // Mac-sleep self-test (support/testing): "Sleep" -> monitors parked on
         // Windows -> switch the first monitor to the Mac -> it wakes and the
         // monitor goes back.  Result in powertest.txt.
+        // Update the Mac to the version named in macupdate.request (or ours).
+        let mu = shared.dir.join("macupdate.request");
+        if mu.exists() {
+            let v = std::fs::read_to_string(&mu).unwrap_or_default().trim().to_string();
+            let _ = std::fs::remove_file(&mu);
+            let v = if v.is_empty() { monkvm_core::VERSION.to_string() } else { v };
+            info!("asking the Mac to install {v}");
+            shared.send(HostMsg::UpdateTo { version: v });
+        }
+        let stp = shared.dir.join("soundtest.request");
+        if stp.exists() {
+            let _ = std::fs::remove_file(&stp);
+            let sh = shared.clone();
+            std::thread::spawn(move || crate::audio::sound_selftest(&sh));
+        }
         let pt = shared.dir.join("powertest.request");
         if pt.exists() {
             let _ = std::fs::remove_file(&pt);
@@ -922,6 +942,7 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
             "mic_blocked": crate::autostart::mic_blocked(),
             "headset": if cfg.audio.headset.is_empty() { "auto".to_string() } else { cfg.audio.headset.clone() },
             "win_to_mac": crate::audio::WIN_OUT_RUNNING.load(Ordering::Relaxed),
+            "headset_on_mac": crate::audio::WIN_OUT_WANTED.load(Ordering::Relaxed),
             "vcable": crate::audio::VCABLE_PRESENT.load(Ordering::Relaxed),
             "mac_mic_live": crate::audio::MAC_MIC_LIVE.load(Ordering::Relaxed),
         },

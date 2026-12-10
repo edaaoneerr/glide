@@ -104,3 +104,35 @@ pub fn install(done: impl FnOnce(Option<String>) + Send + 'static) {
 fn open_page() {
     let _ = std::process::Command::new("cmd").args(["/C", "start", "", "https://vb-audio.com/Cable/"]).spawn();
 }
+
+/// Friendly names of Bluetooth audio endpoints (render or capture).  A
+/// Bluetooth headset paired with both computers (AirPods) jumps to Windows
+/// as soon as monkvm opens it here: those are never opened automatically.
+pub fn bluetooth_names(capture: bool) -> Vec<String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        bt_names(capture).unwrap_or_default()
+    }
+}
+
+unsafe fn bt_names(capture: bool) -> windows::core::Result<Vec<String>> {
+    use windows::Win32::Foundation::PROPERTYKEY;
+    // PKEY_Device_EnumeratorName {a45c254e-df1c-4efd-8020-67d146a850e0},24
+    let enum_key = PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 24 };
+    let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+    let flow = if capture { eCapture } else { eRender };
+    let list = en.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
+    let mut out = Vec::new();
+    for i in 0..list.GetCount()? {
+        let Ok(dev) = list.Item(i) else { continue };
+        let Ok(props) = dev.OpenPropertyStore(STGM_READ) else { continue };
+        let Ok(name) = props.GetValue(&PKEY_Device_FriendlyName) else { continue };
+        let name = name.to_string();
+        let en = props.GetValue(&enum_key).map(|v| v.to_string().to_uppercase()).unwrap_or_default();
+        let lower = name.to_lowercase();
+        if en.starts_with("BTH") || lower.contains("hands-free") || lower.contains("airpods") {
+            out.push(name);
+        }
+    }
+    Ok(out)
+}

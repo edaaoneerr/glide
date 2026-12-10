@@ -961,10 +961,7 @@ fn local_edge(s: &mut State, display: &str, x: f64, y: f64, dir: Dir) {
     if s.reverse {
         return;
     }
-    let cfg = s.shared.cfg.read().unwrap().input.clone();
-    if !cfg.mac_input_to_windows {
-        return;
-    }
+    // The Mac's own mouse/keyboard always cross to Windows (no setting).
     let route = s.shared.world.lock().unwrap().route(Computer::Mac, display, x, y, dir);
     let Route::Switch { to: Computer::Win, x, y, .. } = route else {
         if let Route::Warp { x, y } = route {

@@ -383,6 +383,10 @@ fn handle(m: HostMsg) {
         HostMsg::Power { on, idle_secs } => crate::power::handle(on, idle_secs),
         HostMsg::KeepAwake { on } => crate::power::keep_awake(on),
         HostMsg::SleepNow => crate::power::sleep_now(),
+        HostMsg::UpdateTo { version } => {
+            info!("update to {version} asked by Windows");
+            crate::update::install(Some(version));
+        }
         HostMsg::MicName { name } => crate::micbridge::set_name(&name),
         HostMsg::Headset { mode } => {
             std::thread::spawn(move || crate::audio::set_headset_mode(mode));

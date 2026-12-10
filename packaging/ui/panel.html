@@ -549,9 +549,9 @@ const STR = {
     audio: "Sound", headset: "Headset sound", both: "Both",
     hs_mic: "Headset microphone on Windows", hs_mic_need: "Needs the free VB-CABLE virtual cable (Windows asks for admin once)",
     hs_mic_ok: "In Windows apps pick \"CABLE Output\" as the microphone", hs_mic_live: "Windows app is using the headset microphone",
-    hs_where: "Headset is on", hs_auto: "Auto",
+    hs_where: "Headset", hs_auto: "Auto",
     hs_auto_sub: "Auto: a Bluetooth headset on the Mac counts as on the Mac", hs_win_sub: "Headset on the PC: Mac sound can be sent to it",
-    hs_mac_sub: "Headset on the Mac: Mac sound stays there, Windows sound plays there too", hs_live: "Windows sound is playing in the Mac headset",
+    hs_mac_sub: "Headset on the Mac: Mac sound stays there, Windows sound plays there too", hs_live: "Windows sound is playing in the Mac headset", hs_now_mac: "On the Mac: both computers' sound plays in it; its microphone works on the Mac (and in Windows apps once VB-CABLE is installed).", hs_now_win: "On Windows: both computers' sound plays in it; its microphone also works on the Mac as \"monkvm Mikrofon\".",
     out_both: "Windows and Mac together", out_maconly: "Only Mac (Windows apps muted)", out_win: "Only Windows",
     mic: "Microphone", mic_mac: "Works on Windows and on the Mac at the same time. Mac apps see it under the Windows microphone's name.", mic_win: "Only on Windows",
     mic_missing: "Virtual microphone not installed", mic_missing_sub: "Lets Mac apps use the Windows microphone. macOS asks for your password once.", install: "Install",
@@ -615,9 +615,9 @@ const STR = {
     audio: "Ses", headset: "Kulaklık sesi", both: "İkisi de",
     hs_mic: "Kulaklık mikrofonu Windows'ta", hs_mic_need: "Ücretsiz VB-CABLE sanal kablosu gerekli (Windows bir kez yönetici izni sorar)",
     hs_mic_ok: "Windows uygulamalarında mikrofon olarak \"CABLE Output\"u seç", hs_mic_live: "Bir Windows uygulaması kulaklık mikrofonunu kullanıyor",
-    hs_where: "Kulaklık nerede", hs_auto: "Otomatik",
+    hs_where: "Kulaklık", hs_auto: "Otomatik",
     hs_auto_sub: "Otomatik: Mac'e bağlı Bluetooth kulaklık varsa Mac'te sayılır", hs_win_sub: "Kulaklık PC'de: Mac sesi ona gönderilebilir",
-    hs_mac_sub: "Kulaklık Mac'te: Mac sesi orada kalır, Windows sesi de orada çalar", hs_live: "Windows sesi Mac'teki kulaklıkta çalıyor",
+    hs_mac_sub: "Kulaklık Mac'te: Mac sesi orada kalır, Windows sesi de orada çalar", hs_live: "Windows sesi Mac'teki kulaklıkta çalıyor", hs_now_mac: "Mac'te: iki bilgisayarın sesi de onda çalar; mikrofonu Mac'te çalışır (VB-CABLE kuruluysa Windows uygulamalarında da).", hs_now_win: "Windows'ta: iki bilgisayarın sesi de onda çalar; mikrofonu Mac'te de \"monkvm Mikrofon\" adıyla çalışır.",
     out_both: "Windows ve Mac sesi birlikte", out_maconly: "Sadece Mac sesi (Windows sesleri kısılır)", out_win: "Sadece Windows sesi",
     mic: "Mikrofon", mic_mac: "Windows'ta ve Mac'te aynı anda çalışır. Mac uygulamaları onu Windows'taki mikrofonun adıyla görür.", mic_win: "Sadece Windows'ta",
     mic_missing: "Sanal mikrofon kurulu değil", mic_missing_sub: "Mac uygulamalarının Windows mikrofonunu kullanabilmesi için. Mac şifren bir kez sorulur.", install: "Kur",
@@ -785,10 +785,15 @@ function renderHome(here, mons) {
   seg($("control"), S.control, S.connected, (v) => send({ cmd: "control", to: v }));
   const A = S.audio || {};
   const HS = A.headset || "auto";
-  seg($("hswhere"), HS, S.connected, (v) => send({ cmd: "headset", mode: v }));
-  $("hssub").textContent = A.win_to_mac ? t("hs_live") : t({ auto: "hs_auto_sub", win: "hs_win_sub", mac: "hs_mac_sub" }[HS] || "hs_auto_sub");
-  $("aoutrow").hidden = !!A.win_to_mac || HS === "mac";
-  $("hsmicrow").hidden = !A.win_to_mac;
+  // No audio settings: everything crosses over by itself.  Only a status.
+  void HS;
+  $("hswhere").hidden = true;
+  $("hssub").textContent = !S.connected ? "" : (A.headset_on_mac || A.win_to_mac) ? t("hs_now_mac") : t("hs_now_win");
+  $("aoutrow").hidden = true;
+  $("amic").closest(".row").hidden = true;
+  $("macinrow").hidden = true;
+  $("macsleeprow").hidden = true;
+  $("hsmicrow").hidden = !(A.headset_on_mac || A.win_to_mac) || !!A.vcable;
   $("hsmicsub").textContent = !A.vcable ? t("hs_mic_need") : (A.mac_mic_live ? t("hs_mic_live") : t("hs_mic_ok"));
   $("vcbtn").hidden = !!A.vcable;
   $("vcbtn").onclick = () => send({ cmd: "install_vbcable" });
@@ -797,7 +802,7 @@ function renderHome(here, mons) {
   $("outsub").textContent = { mac: t("out_both"), maconly: t("out_maconly") }[A.output] || t("out_win");
   $("micsub").textContent = A.mic === "mac" ? t("mic_mac") : t("mic_win");
   const WI = A.win_inputs || {};
-  $("micdev").hidden = A.mic !== "mac" || !S.connected;
+  $("micdev").hidden = true;
   rebuild("micsel", $("micsel"), [WI, A.win_input, LANG], () => {
     const list = WI.list || [];
     const cur = A.win_input || "";

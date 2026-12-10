@@ -91,6 +91,7 @@ pub fn diag() -> String {
     let _ = writeln!(s, "mic driver: {} installed, {}", audio::mic_driver_state(), micbridge::state_json());
     let _ = writeln!(s, "mic name: {:?}  windows mic level now: {:?}", micbridge::name(), audio::mic_level());
     let _ = writeln!(s, "default input: {}", audio::default_input_name());
+    let _ = writeln!(s, "{}", audio::headset_diag());
     let _ = writeln!(s, "{}", audio::probe_our_mic(2000));
     if let Some(a) = agent::try_get() {
         if let Ok(inj) = a.inj.try_lock() {

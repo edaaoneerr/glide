@@ -283,6 +283,43 @@ pub(crate) unsafe fn our_mic() -> Option<AudioObjectID> {
 }
 
 /// Name of the Mac's default input (for diagnostics).
+// Counters for diagnostics / the end-to-end sound test (diag-mac.txt).
+static WIN_PKTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static WIN_PEAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static PLAY_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PLAY_PEAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static CAP_PKTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn note_win(s: &[i16]) {
+    WIN_PKTS.fetch_add(1, Ordering::Relaxed);
+    let pk = s.iter().fold(0u32, |m, &v| m.max(v.unsigned_abs() as u32));
+    WIN_PEAK.fetch_max(pk, Ordering::Relaxed);
+}
+
+/// Headset section of diag-mac.txt; peaks are reset after reading
+/// (0..32767 for received audio, 0..1000 for what was played).
+pub fn headset_diag() -> String {
+    let dev = unsafe { get_u32(SYSTEM, b"dOut") }.unwrap_or(0);
+    let name = if dev == 0 { "-".into() } else { unsafe { get_string(dev, b"lnam") }.unwrap_or_default() };
+    let (_, on) = headset_here();
+    let play = ENGINE.lock().map(|e| e.as_ref().map_or(false, |e| e.play.is_some())).unwrap_or(false);
+    format!(
+        "headset: output {:?} ({}) on_mac {} mode {:?} | Windows sound: packets {} peak {} | playing {} callbacks {} played peak {}/1000 | mic -> Windows: running {} packets {} | Windows wants mic {}",
+        name,
+        if dev == 0 { "-" } else { transport(dev) },
+        on,
+        HEADSET_MODE.lock().unwrap().clone(),
+        WIN_PKTS.load(Ordering::Relaxed),
+        WIN_PEAK.swap(0, Ordering::Relaxed),
+        play,
+        PLAY_CALLS.load(Ordering::Relaxed),
+        PLAY_PEAK.swap(0, Ordering::Relaxed),
+        MAC_MIC_RUNNING.load(Ordering::Relaxed),
+        CAP_PKTS.load(Ordering::Relaxed),
+        win_wants_mic(),
+    )
+}
+
 pub fn default_input_name() -> String {
     unsafe {
         let d = get_u32(SYSTEM, b"dIn ").unwrap_or(0);
@@ -628,7 +665,7 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
                     let Ok((n, _)) = rx.sock.recv_from(&mut buf) else { continue };
                     let pkt = rx.crypto.open(&buf[..n]);
                     if let Some((K_WIN_OUT, seq, s)) = &pkt {
-                        rx.win.lock().unwrap().push(*seq, s);
+                        { note_win(s); rx.win.lock().unwrap().push(*seq, s); }
                         continue;
                     }
                     if let Some((K_WIN_HELLO, _, s)) = &pkt {
@@ -657,7 +694,10 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
                             note_mic(&s);
                             rx.mic.lock().unwrap().push(seq, &s);
                         }
-                        Some((K_WIN_OUT, seq, s)) => rx.win.lock().unwrap().push(seq, &s),
+                        Some((K_WIN_OUT, seq, s)) => {
+                        note_win(&s);
+                        rx.win.lock().unwrap().push(seq, &s)
+                    }
                         Some((K_WIN_HELLO, _, s)) => note_win_hello(&s),
                         _ => {}
                     }
@@ -680,7 +720,10 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
             while !rx.stop.load(Ordering::Relaxed) {
                 let Ok((n, _)) = rx.sock.recv_from(&mut buf) else { continue };
                 match rx.crypto.open(&buf[..n]) {
-                    Some((K_WIN_OUT, seq, s)) => rx.win.lock().unwrap().push(seq, &s),
+                    Some((K_WIN_OUT, seq, s)) => {
+                        note_win(&s);
+                        rx.win.lock().unwrap().push(seq, &s)
+                    }
                     Some((K_WIN_HELLO, _, s)) => note_win_hello(&s),
                     _ => {}
                 }
@@ -994,6 +1037,7 @@ unsafe extern "C" fn cap_proc(
         }
         c.seq += 1;
         let _ = c.sh.sock.send_to(&c.sh.crypto.seal(K_MAC_MIC, c.seq, &c.frame), c.sh.to);
+        CAP_PKTS.fetch_add(1, Ordering::Relaxed);
     }
     0
 }
@@ -1045,6 +1089,9 @@ unsafe extern "C" fn play_proc(
         c.tmpf.extend(c.tmp16.iter().map(|&s| i16_to_f32(s)));
         c.rs.process(&c.tmpf, &mut c.pending);
     }
+    PLAY_CALLS.fetch_add(1, Ordering::Relaxed);
+    let pk = c.pending[..frames * 2].iter().fold(0f32, |m, v| m.max(v.abs()));
+    PLAY_PEAK.fetch_max((pk * 1000.0) as u32, Ordering::Relaxed);
     match bufs {
         [b] => {
             let ch = b.channels.max(1) as usize;
