@@ -723,7 +723,7 @@ fn switch_one(shared: &Arc<Shared>, mi: usize, to: Computer) -> Result<String, S
         .lock()
         .unwrap()
         .iter()
-        .find(|d| monkvm_core::edid::key_matches(&mon.id, &d.os.key))
+        .find(|d| glide_core::edid::key_matches(&mon.id, &d.os.key))
         .cloned()
         .ok_or_else(|| format!("{} not found on Windows", mon.name))?;
     let methods: Vec<_> = mc.switches.iter().filter(|s| Computer::parse(&s.to) == Some(to)).collect();
