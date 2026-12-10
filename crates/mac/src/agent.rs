@@ -222,6 +222,7 @@ pub fn run() {
         // Safety: whatever happened, nothing stays pressed on the Mac and
         // its own mouse/keyboard work locally again.
         crate::reverse::stop();
+        crate::power::keep_awake(false);
         {
             let mut inj = a.inj.lock().unwrap();
             inj.release_all();
@@ -378,6 +379,8 @@ fn handle(m: HostMsg) {
             std::thread::spawn(|| send(AgentMsg::Diag { text: crate::diag() }));
         }
         HostMsg::Power { on, idle_secs } => crate::power::handle(on, idle_secs),
+        HostMsg::KeepAwake { on } => crate::power::keep_awake(on),
+        HostMsg::SleepNow => crate::power::sleep_now(),
         HostMsg::MicName { name } => crate::micbridge::set_name(&name),
         HostMsg::Headset { mode } => {
             std::thread::spawn(move || crate::audio::set_headset_mode(mode));

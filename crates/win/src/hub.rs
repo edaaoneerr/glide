@@ -27,6 +27,11 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
     // their inputs for a while so the cursor can enter them.
     let mut mac_gone_at: Option<Instant> = None;
     let mut gone_poll = Instant::now();
+    // Displays turned back on by [power]: the computer whose picture comes
+    // first (usually Windows, whose mouse woke everything) makes monitors
+    // with automatic input selection switch to it.  Put every monitor back
+    // on the input it showed before (stage 1), then re-read (stage 2).
+    let mut woke_at: Option<(Instant, u8, Computer)> = None;
 
     refresh_win_displays(&shared);
     // The monitors may have been switched while we were not running.
@@ -45,11 +50,13 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 if let Some(a) = a {
                     execute(&shared, &a);
                     own_switch_at = Instant::now();
+                    woke_at = None; // the person chose: don't undo it
                 }
             }
             Some(Event::Action(a)) => {
                 execute(&shared, &a);
                 own_switch_at = Instant::now();
+                woke_at = None;
             }
             Some(Event::ControlChanged(_)) => shared.tray_refresh(),
             Some(Event::Connected { name, peer }) => {
@@ -66,6 +73,8 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 // Inputs may have changed while the Mac was away.
                 mac_gone_at = None;
                 detect_sources(&shared, false);
+                crate::power::send_keep_awake(&shared);
+                crate::power::learn_mac_hw(&shared, &peer);
             }
             Some(Event::Disconnected { reason }) => {
                 warn!("Mac disconnected: {reason}");
@@ -90,6 +99,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 display_change_at = Some(Instant::now());
             }
             Some(Event::DetectSources) => detect_sources(&shared, true),
+            Some(Event::DisplaysWoke { by }) => woke_at = Some((Instant::now(), 0, by)),
             Some(Event::Suspending) => {
                 info!("system suspending: control -> Windows");
                 if shared.control() == Computer::Mac {
@@ -118,6 +128,16 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 if shared.cfg.read().unwrap().detect.on_display_change && own_switch_at.elapsed() > Duration::from_secs(3) {
                     detect_sources(&shared, false);
                 }
+            }
+        }
+        if let Some((t, stage, by)) = woke_at {
+            if stage == 0 && t.elapsed() >= Duration::from_secs(4) {
+                woke_at = Some((t, 1, by));
+                reassert_sources(&shared, by);
+                own_switch_at = Instant::now();
+            } else if stage == 1 && t.elapsed() >= Duration::from_secs(9) {
+                woke_at = None;
+                detect_sources(&shared, true);
             }
         }
         if let Some(t) = mac_gone_at {
@@ -434,7 +454,9 @@ pub fn execute(shared: &Arc<Shared>, a: &Action) {
     // 3. Keyboard/mouse.
     match (prev, placement.control) {
         (_, Computer::Mac) if !shared.connected() => {
-            shared.set_error(Some("Mac bağlı değil".into()));
+            // Probably asleep: try to wake it (best effort).
+            crate::power::wake_mac(shared);
+            shared.set_error(Some("Mac bağlı değil (uyandırılmaya çalışılıyor)".into()));
             shared.input(InputCmd::GoLocal { point: None });
         }
         (Computer::Win, Computer::Mac) => {
@@ -511,6 +533,41 @@ fn switch_monitors(shared: &Arc<Shared>, changed: Vec<(usize, Computer)>) {
     });
 }
 
+/// After the displays woke (input on `woke_by`): monitors with automatic
+/// input selection may have jumped to `woke_by`, whose picture came back
+/// first.  Switch the ones that should show the other computer back to it.
+/// If the Mac is not connected, its monitors are handed to Windows instead.
+fn reassert_sources(shared: &Arc<Shared>, woke_by: Computer) {
+    let connected = shared.connected();
+    let list: Vec<(usize, Computer)> = {
+        let mut w = shared.world.lock().unwrap();
+        let mut v = Vec::new();
+        for i in 0..w.monitors.len() {
+            if w.monitors[i].fixed.is_some() {
+                continue;
+            }
+            match w.sources[i] {
+                Some(Computer::Mac) if !connected => {
+                    w.sources[i] = Some(Computer::Win);
+                    v.push((i, Computer::Win));
+                }
+                Some(c) if c != woke_by => v.push((i, c)),
+                _ => {}
+            }
+        }
+        v
+    };
+    if list.is_empty() {
+        return;
+    }
+    info!("displays woke: inputs back to {:?}", list);
+    crate::save_state(shared);
+    switch_monitors(shared, list);
+    send_visible(shared);
+    shared.input(InputCmd::Refresh);
+    shared.tray_refresh();
+}
+
 /// A read path from the switch codes when none is configured.
 fn read_from_switches(mc: &monkvm_core::config::MonitorCfg) -> Option<monkvm_core::config::ReadCfg> {
     let pick = |to: &str| mc.switches.iter().find(|s| s.to == to && (s.method == "nvapi" || s.method == "ddc"));
@@ -527,9 +584,8 @@ pub fn detect_sources(shared: &Arc<Shared>, verbose: bool) {
 }
 
 /// `mac_long_gone`: the Mac has been away for a while.  A monitor still
-/// believed to show it whose input cannot be read (LG answers no input
-/// query) is then taken to have switched to Windows by itself, like the
-/// readable ones do: otherwise the cursor could never enter it.
+/// believed to show it is then taken to have switched to Windows by itself
+/// (it has no Mac picture to show): otherwise the cursor could never enter it.
 pub fn detect_sources_ext(shared: &Arc<Shared>, verbose: bool, mac_long_gone: bool) {
     let cfg = shared.cfg.read().unwrap().clone();
     let mut changed = false;
@@ -543,10 +599,13 @@ pub fn detect_sources_ext(shared: &Arc<Shared>, verbose: bool, mac_long_gone: bo
         if verbose {
             info!("detect {}: {:?}", mc.name, got);
         }
-        if got.is_none() && mac_long_gone {
+        if got != Some(Computer::Win) && mac_long_gone {
+            // The Mac sends no picture: whatever input the monitor reports
+            // (some keep reporting the Mac's port after switching by
+            // themselves, LG answers nothing), it can only show Windows.
             let w = shared.world.lock().unwrap();
             if w.monitor_index(&mc.name).map_or(false, |i| w.sources[i] == Some(Computer::Mac)) {
-                info!("{}: input unreadable and the Mac is gone -> assuming Windows", mc.name);
+                info!("{}: the Mac is gone (input read {:?}) -> Windows", mc.name, got);
                 got = Some(Computer::Win);
             }
         }
@@ -922,6 +981,18 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
                 }
                 Ok(())
             });
+            crate::power::send_keep_awake(shared);
+        }
+        "mac_sleep" => {
+            if shared.connected() {
+                info!("power: putting the Mac to sleep");
+                shared.send(HostMsg::SleepNow);
+            }
+        }
+        "mac_wake" => {
+            if !crate::power::wake_mac(shared) {
+                shared.set_error(Some("Mac'in ağ adresi henüz bilinmiyor (bir kez bağlanması gerekiyor)".into()));
+            }
         }
         "pair" => crate::net_host::pairing_answer(shared, v["accept"].as_bool().unwrap_or(false)),
         "detect" => shared.event(Event::DetectSources),

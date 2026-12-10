@@ -53,3 +53,43 @@ pub fn handle(on: bool, idle_needed: u32) {
         }
     });
 }
+
+// ------------------------------------------------ system sleep control --
+
+static CAFFEINATE: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+
+/// Hold (or drop) an idle-system-sleep assertion while connected to
+/// Windows: `caffeinate -i -w <our pid>` (ends by itself if we exit).
+/// Displays still sleep normally / together with Windows'.
+pub fn keep_awake(on: bool) {
+    let mut c = CAFFEINATE.lock().unwrap();
+    if on {
+        if let Some(ch) = c.as_mut() {
+            if matches!(ch.try_wait(), Ok(None)) {
+                return;
+            }
+        }
+        let pid = std::process::id().to_string();
+        match Command::new("/usr/bin/caffeinate").args(["-i", "-w", &pid]).spawn() {
+            Ok(ch) => {
+                info!("power: Mac kept out of idle sleep while connected");
+                *c = Some(ch);
+            }
+            Err(e) => monkvm_core::warn!("power: caffeinate failed: {e}"),
+        }
+    } else if let Some(mut ch) = c.take() {
+        let _ = ch.kill();
+        let _ = ch.wait();
+        info!("power: Mac may idle-sleep again");
+    }
+}
+
+/// Sleep now (Windows panel button).
+pub fn sleep_now() {
+    keep_awake(false);
+    info!("power: sleeping now (asked by Windows)");
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = Command::new("/usr/bin/pmset").arg("sleepnow").status();
+    });
+}

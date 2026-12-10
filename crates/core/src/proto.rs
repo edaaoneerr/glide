@@ -55,6 +55,12 @@ pub enum HostMsg {
     /// the Mac = headset on the Mac), "win" or "mac".  Only sent when not
     /// "auto".  (>= 0.1.62)
     Headset { mode: String },
+    /// Keep the Mac from idle *system* sleep while connected (its displays
+    /// still turn off together with Windows' when `[power]` is on), so the
+    /// Windows mouse can always wake it.  (>= 0.1.71)
+    KeepAwake { on: bool },
+    /// Put the Mac to sleep now (panel button on Windows).  (>= 0.1.71)
+    SleepNow,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

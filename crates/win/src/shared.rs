@@ -29,6 +29,9 @@ pub enum Event {
     Agent(AgentMsg),
     DisplaysChanged,
     DetectSources,
+    /// Both computers' displays were turned back on by `[power]`, woken by
+    /// input on `by` (its picture comes back first).
+    DisplaysWoke { by: monkvm_core::layout::Computer },
     Suspending,
     Resumed,
     ReloadConfig,
