@@ -580,6 +580,9 @@ static MAC_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 static PARKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Switches to the Mac waiting for its displays to wake (asked at).
 static PENDING_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+/// Bumped whenever the person moves monitors or the Mac goes dark: a
+/// switch-back still retrying (switch_back_to_mac) then gives up.
+static SWITCH_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Does anything wait for the Mac's picture (wake it with Windows)?
 pub fn mac_needed(shared: &Arc<Shared>) -> bool {
@@ -593,6 +596,7 @@ pub fn mac_needed(shared: &Arc<Shared>) -> bool {
 /// Mac monitors -> Windows in the model (they show Windows now by
 /// themselves).  `remember`: give them back when the Mac lights up again.
 pub fn park_mac_monitors(shared: &Arc<Shared>, remember: bool) {
+    SWITCH_GEN.fetch_add(1, Ordering::Relaxed);
     let names: Vec<String> = {
         let mut w = shared.world.lock().unwrap();
         let mut v = Vec::new();
@@ -636,23 +640,94 @@ fn unpark_mac_monitors(shared: &Arc<Shared>) {
     if names.is_empty() {
         return;
     }
-    let list: Vec<(usize, Computer)> = {
-        let mut w = shared.world.lock().unwrap();
-        let mut v = Vec::new();
-        for n in &names {
-            if let Some(i) = w.monitor_index(n) {
-                w.sources[i] = Some(Computer::Mac);
-                v.push((i, Computer::Mac));
-            }
-        }
-        v
+    let list: Vec<usize> = {
+        let w = shared.world.lock().unwrap();
+        names.iter().filter_map(|n| w.monitor_index(n)).collect()
     };
-    info!("Mac awake: {:?} back to the Mac", names);
+    info!("Mac awake: {:?} back to the Mac (switching, model follows once it took)", names);
+    let gen = SWITCH_GEN.load(Ordering::Relaxed);
+    for mi in list {
+        let sh = shared.clone();
+        std::thread::spawn(move || switch_back_to_mac(&sh, mi, gen));
+    }
+}
+
+/// One monitor goes back to the Mac after its displays lit up.  The monitor
+/// may itself be just waking from standby ([power] turned everything off):
+/// then DDC writes fail or are ignored for a second or two, and the winddc
+/// fallback even exits 0 without switching (2026-12-10 22:14:44Z).  The
+/// input can't be read back, so: retry until a write is accepted, then send
+/// the same input once more when the monitor has settled.  The model says
+/// Mac only once a write was accepted (until then the monitor really shows
+/// Windows, and the cursor may use it).
+fn switch_back_to_mac(shared: &Arc<Shared>, mi: usize, gen: u32) {
+    let still_wanted = |sh: &Arc<Shared>| {
+        // The person moved monitors meanwhile, or the Mac left / went dark.
+        SWITCH_GEN.load(Ordering::Relaxed) == gen && sh.connected() && !MAC_DARK.load(Ordering::Relaxed)
+    };
+    let t = Instant::now();
+    let mut took = false;
+    for attempt in 0..10 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(1200));
+        }
+        if !still_wanted(shared) {
+            return;
+        }
+        match switch_one(shared, mi, Computer::Mac) {
+            Ok(m) => {
+                info!("monitor {mi} -> Mac via {m} (attempt {}, {} ms)", attempt + 1, t.elapsed().as_millis());
+                took = true;
+                break;
+            }
+            Err(e) => warn!("monitor {mi} -> Mac attempt {} failed: {e}", attempt + 1),
+        }
+    }
+    if !took {
+        if !still_wanted(shared) {
+            return;
+        }
+        error!("monitor {mi}: could not switch back to the Mac; it stays on Windows");
+        shared.set_error(Some("Monitör Mac'e geri alınamadı".into()));
+        return;
+    }
+    if !still_wanted(shared) {
+        return;
+    }
+    {
+        let mut w = shared.world.lock().unwrap();
+        if let Some(s) = w.sources.get_mut(mi) {
+            *s = Some(Computer::Mac);
+        }
+    }
     crate::save_state(shared);
-    switch_monitors(shared, list);
     send_visible(shared);
     shared.input(InputCmd::Refresh);
     shared.tray_refresh();
+    // Settled: send the same input once more (a no-op if it already took).
+    std::thread::sleep(Duration::from_millis(2500));
+    if still_wanted(shared) {
+        match switch_one(shared, mi, Computer::Mac) {
+            Ok(_) => info!("monitor {mi} -> Mac confirmed"),
+            Err(e) => warn!("monitor {mi} -> Mac confirm failed: {e}"),
+        }
+    }
+}
+
+/// Switch one monitor now, on this thread (DDC first, then the fallbacks).
+fn switch_one(shared: &Arc<Shared>, mi: usize, to: Computer) -> Result<String, String> {
+    let mon = shared.world.lock().unwrap().monitors.get(mi).cloned().ok_or("no such monitor")?;
+    let mc = shared.cfg.read().unwrap().monitors.iter().find(|m| m.name == mon.name).cloned().ok_or("not configured")?;
+    let d = shared
+        .win_displays
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|d| monkvm_core::edid::key_matches(&mon.id, &d.os.key))
+        .cloned()
+        .ok_or_else(|| format!("{} not found on Windows", mon.name))?;
+    let methods: Vec<_> = mc.switches.iter().filter(|s| Computer::parse(&s.to) == Some(to)).collect();
+    ddc::switch(&d, &methods)
 }
 
 /// Called by `execute` for monitors the person sends to the Mac: if the
@@ -664,6 +739,7 @@ fn defer_mac_switches(shared: &Arc<Shared>, changed: Vec<(usize, Computer)>) -> 
         let w = shared.world.lock().unwrap();
         changed.iter().map(|(i, _)| w.monitors[*i].name.clone()).collect()
     };
+    SWITCH_GEN.fetch_add(1, Ordering::Relaxed);
     let mut p = PARKED.lock().unwrap();
     // A monitor the person moved is no longer waiting for anything...
     p.retain(|n| !names.contains(n));
