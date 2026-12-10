@@ -7,8 +7,8 @@
 
 use crate::shared::*;
 use cpal::traits::{DeviceTrait, StreamTrait};
-use monkvm_core::audio::{remix, Resampler};
-use monkvm_core::{info, warn};
+use glide_core::audio::{remix, Resampler};
+use glide_core::{info, warn};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};

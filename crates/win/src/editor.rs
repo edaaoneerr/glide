@@ -4,7 +4,7 @@
 //! the layout.
 
 use crate::shared::*;
-use monkvm_core::{info, warn};
+use glide_core::{info, warn};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -37,7 +37,7 @@ pub fn open(sh: &Arc<Shared>) {
     let (port, token) = STARTED
         .get_or_init(|| {
             let port = sh.cfg.read().unwrap().layout_editor.port;
-            let token = monkvm_core::net::generate_key().replace(['+', '/', '='], "");
+            let token = glide_core::net::generate_key().replace(['+', '/', '='], "");
             let l = match TcpListener::bind(("127.0.0.1", port)) {
                 Ok(l) => l,
                 Err(e) => {
@@ -78,8 +78,8 @@ fn state(sh: &Shared) -> State {
             w: m.phys.w,
             h: m.phys.h,
             source: w.sources[i].map(|c| c.name().to_string()),
-            win: w.display_of(monkvm_core::layout::Computer::Win, i).map(|d| format!("{} {:?}", d.name, d.rect)),
-            mac: w.display_of(monkvm_core::layout::Computer::Mac, i).map(|d| format!("{} {:?}", d.name, d.rect)),
+            win: w.display_of(glide_core::layout::Computer::Win, i).map(|d| format!("{} {:?}", d.name, d.rect)),
+            mac: w.display_of(glide_core::layout::Computer::Mac, i).map(|d| format!("{} {:?}", d.name, d.rect)),
         })
         .collect();
     State {
@@ -162,7 +162,7 @@ fn save_layout(sh: &Arc<Shared>, v: Vec<MonState>) {
     sh.input(InputCmd::Refresh);
 }
 
-const PAGE: &str = r#"<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>monkvm yerleşim</title>
+const PAGE: &str = r#"<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>glide yerleşim</title>
 <style>
 body{font:14px system-ui,sans-serif;margin:0;background:#16181c;color:#e8e8e8}
 header{padding:12px 16px;border-bottom:1px solid #333;display:flex;gap:16px;align-items:center}

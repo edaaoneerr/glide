@@ -5,7 +5,7 @@
 //! is instant); closed, it costs nothing.  Runs on the tray thread.
 
 use crate::shared::*;
-use monkvm_core::{info, warn};
+use glide_core::{info, warn};
 use std::cell::RefCell;
 use std::num::NonZeroIsize;
 use std::ptr::{null, null_mut};
@@ -89,14 +89,14 @@ unsafe fn ensure_window() -> HWND {
     if let Some(h) = PANEL.with(|p| p.borrow().as_ref().map(|p| p.hwnd)) {
         return h;
     }
-    let cls = wide("monkvm_panel");
+    let cls = wide("glide_panel");
     let wc = WNDCLASSW {
         style: 0,
         lpfnWndProc: Some(wndproc),
         cbClsExtra: 0,
         cbWndExtra: 0,
         hInstance: GetModuleHandleW(null()),
-        hIcon: null_mut(),
+        hIcon: LoadIconW(GetModuleHandleW(null()), 1 as _),
         hCursor: LoadCursorW(null_mut(), IDC_ARROW),
         hbrBackground: GetStockObject(BLACK_BRUSH) as _,
         lpszMenuName: null(),
@@ -106,7 +106,7 @@ unsafe fn ensure_window() -> HWND {
     let hwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
         cls.as_ptr(),
-        wide("monkvm").as_ptr(),
+        wide("glide").as_ptr(),
         WS_POPUP,
         0,
         0,
@@ -127,7 +127,7 @@ unsafe fn ensure_window() -> HWND {
     let acrylic: u32 = 3; // DWMSBT_TRANSIENTWINDOW
     let backdrop = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE as u32, &acrylic as *const _ as _, 4) == 0;
     info!("panel window created (backdrop {})", if backdrop { "acrylic" } else { "none" });
-    let dir = monkvm_core::config::config_dir().join("webview");
+    let dir = glide_core::config::config_dir().join("webview");
     PANEL.with(|p| {
         *p.borrow_mut() = Some(Panel {
             hwnd,
@@ -266,7 +266,7 @@ pub fn push_level() {
     if !is_open() {
         return;
     }
-    let js = format!("window.monkvm && monkvm.level && monkvm.level({})", crate::audiotest::level_json());
+    let js = format!("window.glide && glide.level && glide.level({})", crate::audiotest::level_json());
     PANEL.with(|p| {
         if let Some(w) = p.borrow().as_ref().and_then(|p| p.web.as_ref()) {
             let _ = w.evaluate_script(&js);
@@ -281,7 +281,7 @@ pub fn push_state() {
         return;
     }
     let Some(sh) = SHARED.with(|s| s.borrow().clone()) else { return };
-    let js = format!("window.monkvm && monkvm.update({})", crate::hub::ui_state(&sh));
+    let js = format!("window.glide && glide.update({})", crate::hub::ui_state(&sh));
     PANEL.with(|p| {
         if let Some(w) = p.borrow().as_ref().and_then(|p| p.web.as_ref()) {
             let _ = w.evaluate_script(&js);

@@ -1,8 +1,8 @@
-//! monkvm for macOS (the agent: receives keyboard/mouse from Windows).
+//! glide for macOS (the agent: receives keyboard/mouse from Windows).
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
-    eprintln!("monkvm-mac only runs on macOS");
+    eprintln!("glide-mac only runs on macOS");
 }
 
 #[cfg(target_os = "macos")]
@@ -75,7 +75,7 @@ pub fn set_login_item(on: bool) -> Result<(), String> {
 #[cfg(target_os = "macos")]
 pub fn diag() -> String {
     use std::fmt::Write;
-    let mut s = format!("monkvm-mac {}\n", monkvm_core::VERSION);
+    let mut s = format!("glide-mac {}\n", glide_core::VERSION);
     let _ = writeln!(s, "accessibility: {}", ui::accessibility_ok(false));
     let _ = writeln!(s, "post-event access: {}", unsafe { ffi::CGPreflightPostEventAccess() });
     for d in displays::enumerate() {
@@ -111,7 +111,9 @@ pub fn diag() -> String {
 
 #[cfg(target_os = "macos")]
 fn main() {
-    use monkvm_core::config::{config_dir, Config};
+    use glide_core::config::{config_dir, Config};
+    // Renamed from monkvm: bring the old settings along (copy).
+    let migrated = glide_core::config::migrate_legacy_dir();
     let dir = config_dir();
     let cfg_path = dir.join("config.toml");
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -124,7 +126,7 @@ fn main() {
     };
     match args.first().map(|s| s.as_str()) {
         Some("--version") => {
-            println!("monkvm-mac {}", monkvm_core::VERSION);
+            println!("glide-mac {}", glide_core::VERSION);
             return;
         }
         Some("--diag") => {
@@ -132,11 +134,11 @@ fn main() {
             return;
         }
         Some("--set-key") if args.len() == 2 => {
-            if let Err(e) = monkvm_core::net::parse_key(&args[1]) {
+            if let Err(e) = glide_core::net::parse_key(&args[1]) {
                 eprintln!("{e}");
                 std::process::exit(2);
             }
-            cfg.network.key = monkvm_core::net::clean_key(&args[1]);
+            cfg.network.key = glide_core::net::clean_key(&args[1]);
             cfg.save(&cfg_path).expect("save");
             println!("ok");
             return;
@@ -148,15 +150,26 @@ fn main() {
             return;
         }
         Some(a) if !a.starts_with("-psn") => {
-            println!("monkvm-mac [--diag | --set-key <anahtar> | --set-host <ip:port> | --version]");
+            println!("glide-mac [--diag | --set-key <anahtar> | --set-host <ip:port> | --version]");
             return;
         }
         _ => {}
     }
-    monkvm_core::logger::init(dir.clone());
-    monkvm_core::info!("monkvm-mac {} starting, config {}", monkvm_core::VERSION, cfg_path.display());
+    glide_core::logger::init(dir.clone());
+    glide_core::info!("glide-mac {} starting, config {}", glide_core::VERSION, cfg_path.display());
+    if migrated {
+        glide_core::info!("settings copied from {}", glide_core::config::legacy_config_dir().display());
+    }
+    if update::rename_legacy_bundle(&dir) {
+        return; // started again from glide.app
+    }
+    // Keep the login item pointing at this copy (the app moved or its
+    // executable was renamed).
+    if login_item_enabled() {
+        let _ = set_login_item(true);
+    }
     if !ui::accessibility_ok(true) {
-        monkvm_core::warn!("Accessibility permission missing; prompting");
+        glide_core::warn!("Accessibility permission missing; prompting");
     }
     agent::init(cfg, cfg_path, dir);
     std::thread::Builder::new().name("net".into()).spawn(agent::run).unwrap();

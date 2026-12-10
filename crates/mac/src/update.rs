@@ -6,8 +6,8 @@
 
 use crate::agent;
 use crate::ffi::on_main;
-use monkvm_core::releases::{self, Release};
-use monkvm_core::{info, warn};
+use glide_core::releases::{self, Release};
+use glide_core::{info, warn};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
@@ -29,7 +29,7 @@ pub fn state_json() -> serde_json::Value {
         "available": s.available.as_ref().map(|a| a.version.clone()),
         "busy": s.busy,
         "note": s.note,
-        "beta": monkvm_core::prefs::load(&agent::get().dir).beta,
+        "beta": glide_core::prefs::load(&agent::get().dir).beta,
         "versions": releases::menu(&s.list, 12),
     })
 }
@@ -39,25 +39,25 @@ fn refresh() {
 }
 
 fn tr(en: &str, trk: &str) -> String {
-    monkvm_core::prefs::pick(crate::ui::turkish(), en, trk).to_string()
+    glide_core::prefs::pick(crate::ui::turkish(), en, trk).to_string()
 }
 
 fn fetch() -> Result<Vec<Release>, String> {
     let out = Command::new("/usr/bin/curl")
-        .args(["-fsSL", "--max-time", "20", "-H", "Accept: application/vnd.github+json", "-A", "monkvm-updater", releases::LIST_URL])
+        .args(["-fsSL", "--max-time", "20", "-H", "Accept: application/vnd.github+json", "-A", "glide-updater", releases::LIST_URL])
         .output()
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(format!("curl: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    releases::parse(&out.stdout, "monkvm-mac.zip")
+    releases::parse(&out.stdout, releases::MAC_ASSETS)
 }
 
 pub fn check() {
-    let beta = monkvm_core::prefs::load(&agent::get().dir).beta;
+    let beta = glide_core::prefs::load(&agent::get().dir).beta;
     match fetch() {
         Ok(list) => {
-            let a = releases::pick(&list, monkvm_core::VERSION, beta).cloned();
+            let a = releases::pick(&list, glide_core::VERSION, beta).cloned();
             if let Some(r) = &a {
                 info!("update: v{} available", r.version);
             }
@@ -75,7 +75,7 @@ pub fn check_async() {
 }
 
 pub fn set_beta(beta: bool) {
-    monkvm_core::prefs::set_beta(&agent::get().dir, beta);
+    glide_core::prefs::set_beta(&agent::get().dir, beta);
     check_async();
 }
 
@@ -85,6 +85,43 @@ pub fn run() {
     loop {
         check();
         std::thread::sleep(Duration::from_secs(6 * 3600));
+    }
+}
+
+fn q(p: &std::path::Path) -> String {
+    format!("'{}'", p.display().to_string().replace('\'', "'\\''"))
+}
+
+/// The app used to be called monkvm: an old copy updating itself leaves
+/// this version in monkvm.app.  Move it to glide.app next to it and start it
+/// from there (after this process exits).  True = this process should quit.
+pub fn rename_legacy_bundle(dir: &std::path::Path) -> bool {
+    let Some(app) = bundle() else { return false };
+    if app.file_name().and_then(|n| n.to_str()) != Some("monkvm.app") {
+        return false;
+    }
+    let dest = app.with_file_name("glide.app");
+    let failed = dir.join("rename-failed");
+    if dest.exists() || failed.exists() {
+        return false;
+    }
+    let script = format!(
+        "while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n\
+         if mv {app} {dest}; then open {dest}; else touch {failed}; open {app}; fi\n",
+        pid = std::process::id(),
+        app = q(&app),
+        dest = q(&dest),
+        failed = q(&failed),
+    );
+    match Command::new("/bin/sh").arg("-c").arg(script).spawn() {
+        Ok(_) => {
+            info!("renamed from monkvm: moving {} to {}", app.display(), dest.display());
+            true
+        }
+        Err(e) => {
+            warn!("rename to glide.app: {e}");
+            false
+        }
     }
 }
 
@@ -133,15 +170,15 @@ fn do_install(version: Option<String>) -> Result<(), String> {
     let rel = match version {
         Some(v) => releases::find(&list, &v).cloned().ok_or(format!("v{v} not found"))?,
         None => {
-            let beta = monkvm_core::prefs::load(&agent::get().dir).beta;
-            releases::pick(&list, monkvm_core::VERSION, beta).cloned().ok_or("up to date")?
+            let beta = glide_core::prefs::load(&agent::get().dir).beta;
+            releases::pick(&list, glide_core::VERSION, beta).cloned().ok_or("up to date")?
         }
     };
     let app = bundle().ok_or("not running from an .app bundle")?;
-    let work = std::env::temp_dir().join(format!("monkvm-update-{}", std::process::id()));
+    let work = std::env::temp_dir().join(format!("glide-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    let zip = work.join("monkvm-mac.zip");
+    let zip = work.join("glide-mac.zip");
     let st = Command::new("/usr/bin/curl")
         .args(["-fsSL", "--max-time", "300", "-o"])
         .arg(&zip)
@@ -152,31 +189,35 @@ fn do_install(version: Option<String>) -> Result<(), String> {
         return Err("download failed".into());
     }
     let st = Command::new("/usr/bin/ditto").arg("-x").arg("-k").arg(&zip).arg(&work).status().map_err(|e| e.to_string())?;
-    let new_app = work.join("monkvm.app");
-    if !st.success() || !new_app.join("Contents/MacOS/monkvm-mac").exists() {
-        return Err("the download is not a monkvm.app".into());
+    // Versions from before the rename ship monkvm.app (exe monkvm-mac).
+    let new_app = ["glide.app", "monkvm.app"].iter().map(|n| work.join(n)).find(|a| a.exists()).unwrap_or_else(|| work.join("glide.app"));
+    let ok = ["glide", "monkvm-mac"].iter().any(|e| new_app.join("Contents/MacOS").join(e).exists());
+    if !st.success() || !ok {
+        return Err("the download is not a glide.app".into());
     }
     let _ = Command::new("/usr/bin/xattr").args(["-dr", "com.apple.quarantine"]).arg(&new_app).status();
-    releases::backup_config(&agent::get().dir, monkvm_core::VERSION, &rel.version);
-    // Swap after we exit; keep the old bundle if anything fails.
-    let q = |p: &std::path::Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
+    releases::backup_config(&agent::get().dir, glide_core::VERSION, &rel.version);
+    // Swap after we exit; keep the old bundle if anything fails.  The new
+    // version always lives in glide.app (an old monkvm.app is replaced).
+    let dest = app.with_file_name("glide.app");
     let old = app.with_extension("app.old");
     let script = format!(
         "while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n\
          rm -rf {old}\n\
          if mv {app} {old}; then\n\
-           if mv {new} {app}; then rm -rf {old}; else mv {old} {app}; fi\n\
+           if mv {new} {dest}; then rm -rf {old}; else mv {old} {app}; fi\n\
          fi\n\
-         open {app}\n\
+         if [ -d {dest} ]; then open {dest}; else open {app}; fi\n\
          rm -rf {work}\n",
         pid = std::process::id(),
         old = q(&old),
         app = q(&app),
+        dest = q(&dest),
         new = q(&new_app),
         work = q(&work),
     );
     Command::new("/bin/sh").arg("-c").arg(script).spawn().map_err(|e| format!("helper: {e}"))?;
-    info!("update: v{} -> v{}, restarting", monkvm_core::VERSION, rel.version);
+    info!("update: v{} -> v{}, restarting", glide_core::VERSION, rel.version);
     on_main(Box::new(crate::ui::quit));
     Ok(())
 }

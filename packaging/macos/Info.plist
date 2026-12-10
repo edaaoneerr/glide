@@ -2,17 +2,18 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>monkvm</string>
-  <key>CFBundleDisplayName</key><string>monkvm</string>
+  <key>CFBundleName</key><string>glide</string>
+  <key>CFBundleDisplayName</key><string>glide</string>
   <key>CFBundleIdentifier</key><string>com.monkvm.agent</string>
-  <key>CFBundleExecutable</key><string>monkvm-mac</string>
+  <key>CFBundleExecutable</key><string>glide</string>
+  <key>CFBundleIconFile</key><string>glide</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>monkvm, Mac kulaklığının mikrofonunu Windows uygulamalarına iletmek ve ses testinde seviyeyi göstermek için mikrofonu dinler.</string>
-  <key>NSAudioCaptureUsageDescription</key><string>monkvm, Mac sesini Windows bilgisayara takılı kulaklıkta çalmak için sistem sesini yakalar.</string>
+  <key>NSMicrophoneUsageDescription</key><string>glide, Mac kulaklığının mikrofonunu Windows uygulamalarına iletmek ve ses testinde seviyeyi göstermek için mikrofonu dinler.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>glide, Mac sesini Windows bilgisayara takılı kulaklıkta çalmak için sistem sesini yakalar.</string>
 </dict>
 </plist>

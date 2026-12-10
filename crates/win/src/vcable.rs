@@ -8,7 +8,7 @@
 //! records from "CABLE Output" (a Bluetooth headset switches to its low
 //! quality call mode while its microphone is open).
 
-use monkvm_core::{info, warn};
+use glide_core::{info, warn};
 use windows::core::Interface;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::*;
@@ -17,7 +17,7 @@ use windows::Win32::System::Com::*;
 pub const PLAY_NAME: &str = "CABLE Input";
 const REC_NAME: &str = "CABLE Output";
 
-/// Is an app (other than monkvm) recording from "CABLE Output" right now?
+/// Is an app (other than glide) recording from "CABLE Output" right now?
 /// Called from the audio thread about twice a second while the headset is
 /// on the Mac.
 pub fn app_recording() -> bool {
@@ -58,7 +58,7 @@ unsafe fn recording() -> windows::core::Result<bool> {
 /// "Install Driver" button).  `done` gets an error text or None.
 pub fn install(done: impl FnOnce(Option<String>) + Send + 'static) {
     std::thread::spawn(move || {
-        let dir = std::env::temp_dir().join("monkvm-vbcable");
+        let dir = std::env::temp_dir().join("glide-vbcable");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(&dir);
         let zip = dir.join("vbcable.zip");
@@ -107,7 +107,7 @@ fn open_page() {
 
 /// Friendly names of Bluetooth audio endpoints (render or capture).  A
 /// Bluetooth headset paired with both computers (AirPods) jumps to Windows
-/// as soon as monkvm opens it here: those are never opened automatically.
+/// as soon as glide opens it here: those are never opened automatically.
 pub fn bluetooth_names(capture: bool) -> Vec<String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);

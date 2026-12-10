@@ -1,7 +1,7 @@
 //! Start with Windows.
 //!
 //! * Default: HKCU\...\Run (no admin needed).
-//! * `monkvm.exe --install-task` (run as admin once): a logon scheduled task
+//! * `glide.exe --install-task` (run as admin once): a logon scheduled task
 //!   with highest privileges.  Recommended: a non-elevated app cannot see
 //!   keyboard input while an elevated window (Task Manager, installers, some
 //!   games' launchers) is focused — this is a Windows rule (UIPI).
@@ -10,13 +10,15 @@ use std::ptr::null_mut;
 use windows_sys::Win32::System::Registry::*;
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const NAME: &str = "monkvm";
+const NAME: &str = "glide";
+/// The Run value from before the rename (monkvm).
+const LEGACY_NAME: &str = "monkvm";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Windows privacy blocks microphone access for desktop apps (then monkvm
+/// Windows privacy blocks microphone access for desktop apps (then glide
 /// captures only silence).  Checks the user and machine switches.
 pub fn mic_blocked() -> bool {
     const K: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
@@ -34,6 +36,20 @@ pub fn enabled() -> bool {
     unsafe {
         let mut size = 0u32;
         RegGetValueW(HKEY_CURRENT_USER, wide(RUN).as_ptr(), wide(NAME).as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), &mut size) == 0
+    }
+}
+
+/// "Start with Windows" was on under the old name (monkvm).
+pub fn legacy_enabled() -> bool {
+    unsafe {
+        let mut size = 0u32;
+        RegGetValueW(HKEY_CURRENT_USER, wide(RUN).as_ptr(), wide(LEGACY_NAME).as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), &mut size) == 0
+    }
+}
+
+pub fn remove_legacy() {
+    unsafe {
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(RUN).as_ptr(), wide(LEGACY_NAME).as_ptr());
     }
 }
 
@@ -63,7 +79,7 @@ pub fn set_path(on: bool, exe: &std::path::Path) -> Result<(), String> {
 pub fn install_task() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let st = std::process::Command::new("schtasks")
-        .args(["/Create", "/F", "/TN", "monkvm", "/SC", "ONLOGON", "/RL", "HIGHEST", "/TR"])
+        .args(["/Create", "/F", "/TN", "glide", "/SC", "ONLOGON", "/RL", "HIGHEST", "/TR"])
         .arg(format!("\"{}\"", exe.display()))
         .status()
         .map_err(|e| e.to_string())?;
@@ -75,7 +91,7 @@ pub fn install_task() -> Result<(), String> {
 }
 
 pub fn uninstall_task() -> Result<(), String> {
-    let st = std::process::Command::new("schtasks").args(["/Delete", "/F", "/TN", "monkvm"]).status().map_err(|e| e.to_string())?;
+    let st = std::process::Command::new("schtasks").args(["/Delete", "/F", "/TN", "glide"]).status().map_err(|e| e.to_string())?;
     if st.success() {
         Ok(())
     } else {
@@ -95,6 +111,21 @@ const NOTIFY: &str = r"Control Panel\NotifyIconSettings";
 unsafe fn our_icon_keys() -> Vec<String> {
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
     let name = std::path::Path::new(&exe).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    icon_keys(&exe, &name, "glide")
+}
+
+/// Was the old (monkvm) tray icon set to show next to the clock?
+pub fn legacy_tray_pinned() -> bool {
+    unsafe { icon_keys("", "monkvm.exe", "monkvm").iter().any(|k| promoted(k)) }
+}
+
+unsafe fn promoted(k: &str) -> bool {
+    let mut v = 0u32;
+    let mut size = 4u32;
+    RegGetValueW(HKEY_CURRENT_USER, wide(k).as_ptr(), wide("IsPromoted").as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut v as *mut _ as _, &mut size) == 0 && v == 1
+}
+
+unsafe fn icon_keys(exe: &str, name: &str, folder: &str) -> Vec<String> {
     let mut root: HKEY = null_mut();
     if RegOpenKeyExW(HKEY_CURRENT_USER, wide(NOTIFY).as_ptr(), 0, KEY_READ, &mut root) != 0 {
         return Vec::new();
@@ -115,8 +146,8 @@ unsafe fn our_icon_keys() -> Vec<String> {
         if RegGetValueW(HKEY_CURRENT_USER, wide(&path).as_ptr(), wide("ExecutablePath").as_ptr(), RRF_RT_REG_SZ, null_mut(), val.as_mut_ptr() as _, &mut size) == 0 {
             let p = String::from_utf16_lossy(&val[..(size as usize / 2).saturating_sub(1)]).to_lowercase();
             // Exact path, or (known-folder prefixed paths) the same file name
-            // in a monkvm folder.
-            if p == exe || (p.ends_with(&format!(r"\{name}")) && p.contains("monkvm")) {
+            // in our folder.
+            if (!exe.is_empty() && p == exe) || (p.ends_with(&format!(r"\{name}")) && p.contains(folder)) {
                 out.push(path);
             }
         }
@@ -132,12 +163,7 @@ pub fn tray_pinned() -> Option<bool> {
         if keys.is_empty() {
             return None;
         }
-        Some(keys.iter().any(|k| {
-            let mut v = 0u32;
-            let mut size = 4u32;
-            RegGetValueW(HKEY_CURRENT_USER, wide(k).as_ptr(), wide("IsPromoted").as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut v as *mut _ as _, &mut size) == 0
-                && v == 1
-        }))
+        Some(keys.iter().any(|k| promoted(k)))
     }
 }
 

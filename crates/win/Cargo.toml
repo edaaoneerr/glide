@@ -1,14 +1,17 @@
 [package]
-name = "monkvm-win"
+name = "glide-win"
 version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "monkvm"
+name = "glide"
 path = "src/main.rs"
 
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
-monkvm-core = { path = "../core" }
+glide-core = { path = "../core" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

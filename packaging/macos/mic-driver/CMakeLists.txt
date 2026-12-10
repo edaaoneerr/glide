@@ -1,4 +1,4 @@
-# monkvm virtual microphone (built in CI on macOS)
+# glide virtual microphone (built in CI on macOS)
 cmake_minimum_required(VERSION 3.12.0)
 
 project(monkvmMic CXX)

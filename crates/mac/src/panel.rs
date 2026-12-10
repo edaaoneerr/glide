@@ -5,8 +5,8 @@
 
 use crate::agent;
 use crate::ffi::*;
-use monkvm_core::proto::AgentMsg;
-use monkvm_core::{info, warn};
+use glide_core::proto::AgentMsg;
+use glide_core::{info, warn};
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
@@ -40,7 +40,7 @@ unsafe fn handler() -> Id {
     if !h.is_null() {
         return h;
     }
-    let cls = objc_allocateClassPair(class("NSObject"), c"MonkvmPanelHandler".as_ptr(), 0);
+    let cls = objc_allocateClassPair(class("NSObject"), c"GlidePanelHandler".as_ptr(), 0);
     class_addMethod(
         cls,
         sel("userContentController:didReceiveScriptMessage:"),
@@ -64,7 +64,7 @@ unsafe fn panel() -> Id {
         return p;
     }
     // NSPanel subclass that can take keyboard focus while borderless.
-    let cls = objc_allocateClassPair(class("NSPanel"), c"MonkvmPanel".as_ptr(), 0);
+    let cls = objc_allocateClassPair(class("NSPanel"), c"GlidePanel".as_ptr(), 0);
     class_addMethod(cls, sel("canBecomeKeyWindow"), can_become_key as *const c_void, c"c@:".as_ptr());
     objc_registerClassPair(cls);
     let rect = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: W, height: H } };
@@ -102,7 +102,7 @@ unsafe fn ensure_web() -> Id {
     let fx = msg!(Id; p, "contentView");
     let cfg = msg!(Id; msg!(Id; class("WKWebViewConfiguration"), "alloc"), "init");
     let ucc = msg!(Id; cfg, "userContentController");
-    msg!((); ucc, "addScriptMessageHandler:name:", handler() => Id, nsstring("monkvm") => Id);
+    msg!((); ucc, "addScriptMessageHandler:name:", handler() => Id, nsstring("glide") => Id);
     let js = nsstring("document.documentElement.classList.add('embedded','mac');");
     let script = msg!(Id; msg!(Id; class("WKUserScript"), "alloc"), "initWithSource:injectionTime:forMainFrameOnly:",
         js => Id, 0isize => isize, true => bool);
@@ -165,7 +165,7 @@ pub unsafe fn hide() {
                 let w = WEB.swap(null_mut(), Ordering::AcqRel);
                 if !w.is_null() {
                     let ucc = msg!(Id; msg!(Id; w, "configuration"), "userContentController");
-                    msg!((); ucc, "removeScriptMessageHandlerForName:", nsstring("monkvm") => Id);
+                    msg!((); ucc, "removeScriptMessageHandlerForName:", nsstring("glide") => Id);
                     msg!((); w, "removeFromSuperview");
                     msg!((); w, "release");
                     info!("panel webview released");
@@ -199,7 +199,7 @@ pub unsafe fn render() {
     };
     v["here"] = "mac".into();
     v["autostart"] = crate::login_item_enabled().into();
-    v["version"] = monkvm_core::VERSION.into();
+    v["version"] = glide_core::VERSION.into();
     v["mac_error"] = st.error.clone().into();
     let pair = crate::pairing::state();
     if !pair.is_null() {
@@ -212,7 +212,7 @@ pub unsafe fn render() {
     v["mic_driver_state"] = drv.into();
     v["mac_audio"] = crate::audio::devices_cached(|| on_main(Box::new(|| unsafe { render() })));
     v["mic_install"] = MIC_INSTALL.lock().unwrap().clone();
-    v["prefs"] = serde_json::to_value(monkvm_core::prefs::load(&agent::get().dir)).unwrap_or_default();
+    v["prefs"] = serde_json::to_value(glide_core::prefs::load(&agent::get().dir)).unwrap_or_default();
     v["host"] = agent::get().cfg.network.host.clone().into();
     v["update"] = crate::update::state_json();
     if v["audio"].is_object() {
@@ -223,7 +223,7 @@ pub unsafe fn render() {
     if let Some(n) = MIC_NOTE.lock().unwrap().clone() {
         v["audio"]["note"] = n.into();
     }
-    let js = format!("window.monkvm && monkvm.update({v})");
+    let js = format!("window.glide && glide.update({v})");
     msg!((); w, "evaluateJavaScript:completionHandler:", nsstring(&js) => Id, null_mut::<c_void>() => Id);
 }
 
@@ -237,7 +237,7 @@ fn level_tick() {
         if w.is_null() {
             return;
         }
-        let js = format!("window.monkvm && monkvm.level && monkvm.level({})", crate::audio::test_level_json());
+        let js = format!("window.glide && glide.level && glide.level({})", crate::audio::test_level_json());
         msg!((); w, "evaluateJavaScript:completionHandler:", nsstring(&js) => Id, null_mut::<c_void>() => Id);
     }));
 }
@@ -293,18 +293,18 @@ extern "C" fn on_script(_this: Id, _cmd: Sel, _ucc: Id, message: Id) {
             "update_check" => crate::update::check_async(),
             "update_beta" => crate::update::set_beta(v["beta"].as_bool().unwrap_or(false)),
             "ui_pref" => {
-                monkvm_core::prefs::update(&a.dir, v["lang"].as_str(), v["theme"].as_str());
+                glide_core::prefs::update(&a.dir, v["lang"].as_str(), v["theme"].as_str());
                 render();
             }
             "manual_connect" => {
                 // Without pairing: the Windows address typed in the panel and
                 // the key copied on Windows (Settings > Copy pairing key).
                 let host = v["host"].as_str().unwrap_or("").trim().to_string();
-                let host = if host.is_empty() || host.contains(':') { host } else { format!("{host}:{}", monkvm_core::DEFAULT_PORT) };
-                let key = crate::clipboard::get().map(|k| monkvm_core::net::clean_key(&k)).unwrap_or_default();
+                let host = if host.is_empty() || host.contains(':') { host } else { format!("{host}:{}", glide_core::DEFAULT_PORT) };
+                let key = crate::clipboard::get().map(|k| glide_core::net::clean_key(&k)).unwrap_or_default();
                 let err = if host.is_empty() {
                     Some("Windows IP?".to_string())
-                } else if let Err(e) = monkvm_core::net::parse_key(&key) {
+                } else if let Err(e) = glide_core::net::parse_key(&key) {
                     Some(format!("key: {e}"))
                 } else {
                     None

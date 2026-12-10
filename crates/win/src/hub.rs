@@ -4,10 +4,10 @@
 use crate::ddc;
 use crate::displays;
 use crate::shared::*;
-use monkvm_core::config::Action;
-use monkvm_core::layout::{Computer, Route, World};
-use monkvm_core::proto::{AgentMsg, HostMsg};
-use monkvm_core::{error, info, warn};
+use glide_core::config::Action;
+use glide_core::layout::{Computer, Route, World};
+use glide_core::proto::{AgentMsg, HostMsg};
+use glide_core::{error, info, warn};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -35,7 +35,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
 
     refresh_win_displays(&shared);
     // No DDC read-back of inputs (monitors report the selected input, not
-    // the shown one): state.toml holds what monkvm last did.
+    // the shown one): state.toml holds what glide last did.
     loop {
         let ev = match rx.recv_timeout(hb) {
             Ok(e) => Some(e),
@@ -177,7 +177,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
         let mt = shared.dir.join("mictest.request");
         if mt.exists() {
             let _ = std::fs::remove_file(&mt);
-            crate::audio::MIC_TONE.store((4 * monkvm_core::audio::RATE / monkvm_core::audio::FRAMES as u32) as u32, Ordering::Relaxed);
+            crate::audio::MIC_TONE.store((4 * glide_core::audio::RATE / glide_core::audio::FRAMES as u32) as u32, Ordering::Relaxed);
             let sh = shared.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(1000));
@@ -193,7 +193,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
         if mu.exists() {
             let v = std::fs::read_to_string(&mu).unwrap_or_default().trim().to_string();
             let _ = std::fs::remove_file(&mu);
-            let v = if v.is_empty() { monkvm_core::VERSION.to_string() } else { v };
+            let v = if v.is_empty() { glide_core::VERSION.to_string() } else { v };
             info!("asking the Mac to install {v}");
             shared.send(HostMsg::UpdateTo { version: v });
         }
@@ -297,7 +297,7 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
             push_mac_state(shared);
         }
         AgentMsg::AudioToggle { output } => {
-            use monkvm_core::layout::SourceOp;
+            use glide_core::layout::SourceOp;
             if output {
                 crate::audio::set_route(shared, SourceOp::Toggle, SourceOp::Keep);
             } else {
@@ -305,7 +305,7 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
             }
         }
         AgentMsg::ClipChunk { id, last, data } => {
-            static ASM: Mutex<Option<monkvm_core::clip::Assembler>> = Mutex::new(None);
+            static ASM: Mutex<Option<glide_core::clip::Assembler>> = Mutex::new(None);
             let done = ASM.lock().unwrap().get_or_insert_with(Default::default).push(id, last, &data);
             if let Some(d) = done {
                 if let Some(t) = &d.text {
@@ -345,14 +345,14 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
 
 /// Send an image clipboard to the Mac in paced chunks on a helper thread,
 /// so mouse/keyboard messages are never queued behind a large picture.
-fn send_clip_rich(shared: &Arc<Shared>, d: monkvm_core::clip::ClipData) {
+fn send_clip_rich(shared: &Arc<Shared>, d: glide_core::clip::ClipData) {
     use std::sync::atomic::AtomicU32;
     static NEXT: AtomicU32 = AtomicU32::new(1);
     if !shared.connected() {
         return;
     }
     let size = d.size();
-    let Some(parts) = monkvm_core::clip::split(&d) else {
+    let Some(parts) = glide_core::clip::split(&d) else {
         warn!("clipboard image too large ({size} bytes), not sent");
         return;
     };
@@ -405,7 +405,7 @@ pub fn send_visible(shared: &Arc<Shared>) {
 }
 
 pub fn send_hotkeys(shared: &Arc<Shared>) {
-    use monkvm_core::hotkey::Trigger;
+    use glide_core::hotkey::Trigger;
     let list = shared
         .bindings
         .read()
@@ -507,7 +507,7 @@ pub fn execute(shared: &Arc<Shared>, a: &Action) {
             shared.input(InputCmd::GoLocal { point: placement.point.map(|p| (p.1 as i32, p.2 as i32)) });
         }
     }
-    if a.audio_output != monkvm_core::layout::SourceOp::Keep || a.audio_mic != monkvm_core::layout::SourceOp::Keep {
+    if a.audio_output != glide_core::layout::SourceOp::Keep || a.audio_mic != glide_core::layout::SourceOp::Keep {
         crate::audio::set_route(shared, a.audio_output, a.audio_mic);
     }
     info!("action {} dispatched in {} us", a.label, t0.elapsed().as_micros());
@@ -526,7 +526,7 @@ fn switch_monitors(shared: &Arc<Shared>, changed: Vec<(usize, Computer)>) {
             .lock()
             .unwrap()
             .iter()
-            .find(|d| monkvm_core::edid::key_matches(&mon.id, &d.os.key))
+            .find(|d| glide_core::edid::key_matches(&mon.id, &d.os.key))
             .cloned();
         let sh = shared.clone();
         handles.push(std::thread::spawn(move || {
@@ -783,13 +783,13 @@ fn reassert_sources(shared: &Arc<Shared>, woke_by: Computer) {
 }
 
 /// A read path from the switch codes when none is configured.
-fn read_from_switches(mc: &monkvm_core::config::MonitorCfg) -> Option<monkvm_core::config::ReadCfg> {
+fn read_from_switches(mc: &glide_core::config::MonitorCfg) -> Option<glide_core::config::ReadCfg> {
     let pick = |to: &str| mc.switches.iter().find(|s| s.to == to && (s.method == "nvapi" || s.method == "ddc"));
     let (w, m) = (pick("win")?, pick("mac")?);
     if w.method != m.method || w.vcp != m.vcp || w.value == m.value {
         return None;
     }
-    Some(monkvm_core::config::ReadCfg { method: w.method.clone(), vcp: w.vcp, source_addr: w.source_addr, win: vec![w.value], mac: vec![m.value] })
+    Some(glide_core::config::ReadCfg { method: w.method.clone(), vcp: w.vcp, source_addr: w.source_addr, win: vec![w.value], mac: vec![m.value] })
 }
 
 /// Read monitor inputs over DDC (where configured) and update the model.
@@ -807,7 +807,7 @@ pub fn detect_sources_ext(shared: &Arc<Shared>, verbose: bool, mac_long_gone: bo
         // No read configured: try reading back the same NVAPI/DDC code the
         // switch writes (e.g. VCP 0xF4); unknown answers are ignored.
         let derived = mc.read.is_none().then(|| read_from_switches(mc)).flatten();
-        let disp = shared.win_displays.lock().unwrap().iter().find(|d| monkvm_core::edid::key_matches(&mc.id, &d.os.key)).cloned();
+        let disp = shared.win_displays.lock().unwrap().iter().find(|d| glide_core::edid::key_matches(&mc.id, &d.os.key)).cloned();
         let Some(d) = disp else { continue };
         let mut got = mc.read.as_ref().or(derived.as_ref()).and_then(|r| ddc::read_source(&d, r));
         if verbose {
@@ -846,14 +846,14 @@ pub fn detect_sources_ext(shared: &Arc<Shared>, verbose: bool, mac_long_gone: bo
         let p = {
             let w = shared.world.lock().unwrap();
             let cur = cursor_monitor(shared, &w);
-            w.place(shared.control(), cur, monkvm_core::layout::ControlSpec::Keep)
+            w.place(shared.control(), cur, glide_core::layout::ControlSpec::Keep)
         };
         let still = {
             let w = shared.world.lock().unwrap();
             (0..w.monitors.len()).any(|i| w.mon_visible_on(shared.control(), i))
         };
         if !still {
-            execute(shared, &Action { label: "auto".into(), sources: vec![], control: monkvm_core::layout::ControlSpec::Dynamic, audio_output: monkvm_core::layout::SourceOp::Keep, audio_mic: monkvm_core::layout::SourceOp::Keep });
+            execute(shared, &Action { label: "auto".into(), sources: vec![], control: glide_core::layout::ControlSpec::Dynamic, audio_output: glide_core::layout::SourceOp::Keep, audio_mic: glide_core::layout::SourceOp::Keep });
         } else if p.point.is_some() && shared.control() == Computer::Win {
             shared.input(InputCmd::GoLocal { point: p.point.map(|p| (p.1 as i32, p.2 as i32)) });
         }
@@ -891,7 +891,7 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
                 "index": i, "name": m.name, "source": w.sources[i].map(cname),
                 "x": m.phys.x, "y": m.phys.y, "w": m.phys.w, "h": m.phys.h,
                 "cursor": cur == Some(i),
-                "primary": monkvm_core::edid::key_matches(&cfg.mac.primary, mac.as_deref().unwrap_or("")) && w.sources[i] == Some(Computer::Mac),
+                "primary": glide_core::edid::key_matches(&cfg.mac.primary, mac.as_deref().unwrap_or("")) && w.sources[i] == Some(Computer::Mac),
                 "win_id": win.clone().unwrap_or_else(|| ids.first().unwrap_or(&"").to_string()),
                 "mac_id": mac.clone().unwrap_or_else(|| ids.get(1).unwrap_or(&"").to_string()),
                 "win_seen": win.is_some(), "mac_seen": mac.is_some(),
@@ -948,12 +948,12 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
         },
         "hotkeys": hotkeys,
         "autostart": crate::autostart::enabled(),
-        "version": monkvm_core::VERSION,
+        "version": glide_core::VERSION,
         "update": crate::update::state_json(shared),
         "win_name": std::env::var("COMPUTERNAME").unwrap_or_default(),
         "pairing": pairing,
         "error": shared.last_error.lock().unwrap().clone(),
-        "prefs": monkvm_core::prefs::load(&shared.dir),
+        "prefs": glide_core::prefs::load(&shared.dir),
         "power": { "mode": cfg.power.mode, "minutes": cfg.power.minutes },
         "mac_input": cfg.input.mac_input_to_windows,
         "tray_pinned": crate::autostart::tray_pinned(),
@@ -964,7 +964,7 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
 static PROBING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Change config.toml from the panel and apply it.
-fn edit_cfg(shared: &Arc<Shared>, f: impl FnOnce(&mut monkvm_core::config::Config) -> Result<(), String>) {
+fn edit_cfg(shared: &Arc<Shared>, f: impl FnOnce(&mut glide_core::config::Config) -> Result<(), String>) {
     {
         let mut cfg = shared.cfg.write().unwrap();
         let mut c = cfg.clone();
@@ -996,7 +996,7 @@ pub fn push_mac_state(shared: &Arc<Shared>) {
 /// A command from a panel.  `from_mac` = the Mac's panel (local actions such
 /// as quit/open files are handled on the Mac itself).
 pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
-    use monkvm_core::layout::{ControlSpec, SourceOp};
+    use glide_core::layout::{ControlSpec, SourceOp};
     let cmd = v["cmd"].as_str().unwrap_or("");
     let to_op = |s: &str| match s {
         "toggle" => SourceOp::Toggle,
@@ -1026,7 +1026,7 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
             let sh = shared.clone();
             crate::vcable::install(move |err| {
                 *sh.audio_note.lock().unwrap() = Some(match err {
-                    None => "VB-CABLE kurulumu açıldı: \"Install Driver\"a bas, bitince monkvm'i yeniden başlat".into(),
+                    None => "VB-CABLE kurulumu açıldı: \"Install Driver\"a bas, bitince glide'ı yeniden başlat".into(),
                     Some(e) => format!("VB-CABLE: {e}"),
                 });
                 sh.tray_refresh();
@@ -1058,7 +1058,7 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
         }
         "hotkey_set" => {
             let (Some(i), Some(keys)) = (v["index"].as_u64(), v["keys"].as_str()) else { return };
-            if let Err(e) = monkvm_core::hotkey::Hotkey::parse(keys) {
+            if let Err(e) = glide_core::hotkey::Hotkey::parse(keys) {
                 shared.set_error(Some(format!("Hotkey: {e}")));
                 return;
             }
@@ -1102,7 +1102,7 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
                 .chain((1..=9).map(|n| format!("Ctrl+Alt+{n}")))
                 .find(|k| !used.contains(&k.to_ascii_lowercase()))
                 .ok_or("no free hotkey")?;
-            c.hotkeys.push(monkvm_core::config::HotkeyCfg {
+            c.hotkeys.push(glide_core::config::HotkeyCfg {
                 keys,
                 sources: Default::default(),
                 control: "dynamic".into(),
@@ -1232,7 +1232,7 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
         "detect" => shared.event(Event::DetectSources),
         _ if from_mac => {}
         "ui_pref" => {
-            monkvm_core::prefs::update(&shared.dir, v["lang"].as_str(), v["theme"].as_str());
+            glide_core::prefs::update(&shared.dir, v["lang"].as_str(), v["theme"].as_str());
         }
         // Sound test: only from the Windows panel (local devices).
         "audio_test" => {
@@ -1276,7 +1276,7 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
         "open_config" => crate::tray::open_path(&shared.cfg_path.to_string_lossy()),
         "mic_privacy" => crate::tray::open_path("ms-settings:privacy-microphone"),
         "open_logs" => {
-            if let Some(p) = monkvm_core::logger::path() {
+            if let Some(p) = glide_core::logger::path() {
                 crate::tray::open_path(&p.to_string_lossy());
             }
         }
@@ -1368,7 +1368,7 @@ fn selftest_cursor(shared: &Arc<Shared>) {
         let park = inj.split("park Some((").nth(1).and_then(|r| r.split("))").next()).map(|p| p.replace(' ', ""));
         let at = cursor.split('(').nth(1).and_then(|r| r.split(')').next()).map(|p| p.replace(' ', ""));
         let good = back
-            && (state.contains("hidden by monkvm true")
+            && (state.contains("hidden by glide true")
                 || matches!((&park, &at), (Some(p), Some(a)) if {
                     let pv: Vec<f64> = p.split(',').filter_map(|v| v.parse().ok()).collect();
                     let av: Vec<f64> = a.split(',').filter_map(|v| v.parse().ok()).collect();

@@ -27,11 +27,11 @@
 //!   no hook, and touching it ends reverse mode at once.
 
 use crate::shared::*;
-use monkvm_core::hotkey::{Hotkey, Trigger};
-use monkvm_core::keymap;
-use monkvm_core::layout::{Computer, Dir, Rect, Route};
-use monkvm_core::proto::{AgentMsg, HostMsg};
-use monkvm_core::{info, warn};
+use glide_core::hotkey::{Hotkey, Trigger};
+use glide_core::keymap;
+use glide_core::layout::{Computer, Dir, Rect, Route};
+use glide_core::proto::{AgentMsg, HostMsg};
+use glide_core::{info, warn};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ptr::{null, null_mut};
@@ -130,7 +130,7 @@ pub fn windows_pointer_speed() -> f32 {
 pub fn run(shared: Arc<Shared>) {
     unsafe {
         let hinst = GetModuleHandleW(null());
-        let cls = wide("monkvm_input");
+        let cls = wide("glide_input");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: hinst,
@@ -143,7 +143,7 @@ pub fn run(shared: Arc<Shared>) {
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST,
             cls.as_ptr(),
-            wide("monkvm").as_ptr(),
+            wide("glide").as_ptr(),
             WS_POPUP,
             0,
             0,
@@ -303,7 +303,7 @@ fn refresh(s: &mut State) {
     s.bindings = b
         .iter()
         .enumerate()
-        .map(|(i, b)| (b.hotkey, i, b.action.control == monkvm_core::layout::ControlSpec::Win))
+        .map(|(i, b)| (b.hotkey, i, b.action.control == glide_core::layout::ControlSpec::Win))
         .collect();
     s.mouse_bindings = b.iter().any(|b| matches!(b.hotkey.trigger, Trigger::Mouse(_)));
     drop(b);

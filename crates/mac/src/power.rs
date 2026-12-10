@@ -1,8 +1,8 @@
 //! Displays off together with Windows (see crates/win/src/power.rs).
 
 use crate::agent;
-use monkvm_core::info;
-use monkvm_core::proto::AgentMsg;
+use glide_core::info;
+use glide_core::proto::AgentMsg;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -54,7 +54,7 @@ pub fn watch_displays() {
 static SLEPT: AtomicBool = AtomicBool::new(false);
 
 /// Seconds since the last input on the Mac (its own trackpad/keyboard or
-/// anything monkvm injected).
+/// anything glide injected).
 fn idle_secs() -> f64 {
     unsafe { CGEventSourceSecondsSinceLastEventType(1, u32::MAX) }
 }
@@ -115,7 +115,7 @@ pub fn keep_awake(on: bool) {
                 info!("power: Mac kept out of idle sleep while connected");
                 *c = Some(ch);
             }
-            Err(e) => monkvm_core::warn!("power: caffeinate failed: {e}"),
+            Err(e) => glide_core::warn!("power: caffeinate failed: {e}"),
         }
     } else if let Some(mut ch) = c.take() {
         let _ = ch.kill();

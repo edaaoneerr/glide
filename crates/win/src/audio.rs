@@ -8,11 +8,11 @@
 
 use crate::shared::*;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use monkvm_core::audio::*;
-use monkvm_core::config::AudioCfg;
-use monkvm_core::layout::{Computer, SourceOp};
-use monkvm_core::proto::HostMsg;
-use monkvm_core::{info, warn};
+use glide_core::audio::*;
+use glide_core::config::AudioCfg;
+use glide_core::layout::{Computer, SourceOp};
+use glide_core::proto::HostMsg;
+use glide_core::{info, warn};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -188,8 +188,8 @@ pub fn stop() {
 
 fn getrandom_fill(b: &mut [u8]) -> Result<(), String> {
     // Reuse the core key generator (base64 of 32 random bytes).
-    let k = monkvm_core::net::generate_key();
-    let raw = monkvm_core::net::parse_key(&k)?;
+    let k = glide_core::net::generate_key();
+    let raw = glide_core::net::parse_key(&k)?;
     b.copy_from_slice(&raw[..b.len()]);
     Ok(())
 }

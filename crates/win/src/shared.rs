@@ -9,9 +9,9 @@
 //! * tray   – tray icon, menu, clipboard, display/power notifications.
 
 use crate::displays::WinDisplay;
-use monkvm_core::config::{Action, Binding, Config};
-use monkvm_core::layout::{Computer, World};
-use monkvm_core::proto::{AgentMsg, HostMsg};
+use glide_core::config::{Action, Binding, Config};
+use glide_core::layout::{Computer, World};
+use glide_core::proto::{AgentMsg, HostMsg};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
@@ -31,12 +31,12 @@ pub enum Event {
     DetectSources,
     /// Both computers' displays were turned back on by `[power]`, woken by
     /// input on `by` (its picture comes back first).
-    DisplaysWoke { by: monkvm_core::layout::Computer },
+    DisplaysWoke { by: glide_core::layout::Computer },
     Suspending,
     Resumed,
     ReloadConfig,
     LocalClipboard(String),
-    LocalClipboardRich(monkvm_core::clip::ClipData),
+    LocalClipboardRich(glide_core::clip::ClipData),
     Quit,
 }
 

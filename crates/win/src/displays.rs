@@ -5,8 +5,8 @@
 //! gives the HMONITOR and rectangle per GDI name.  The process is per-monitor
 //! DPI aware (v2), so rectangles are physical pixels.
 
-use monkvm_core::edid;
-use monkvm_core::layout::{OsDisplay, Rect};
+use glide_core::edid;
+use glide_core::layout::{OsDisplay, Rect};
 use std::ptr::null_mut;
 use windows_sys::Win32::Devices::Display::*;
 use windows_sys::Win32::Foundation::*;

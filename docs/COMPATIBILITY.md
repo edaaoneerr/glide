@@ -1,6 +1,6 @@
 # Hardware compatibility
 
-monkvm's cursor crossing, clipboard and audio work on any monitors. What
+glide's cursor crossing, clipboard and audio work on any monitors. What
 depends on the hardware is **switching a monitor's input from the computer**
 (hotkeys and clicking a monitor in the panel), which goes over DDC/CI.
 
@@ -11,7 +11,7 @@ depends on the hardware is **switching a monitor's input from the computer**
    DDC/CI is enabled in the monitor's own menu.
 2. **LG alternate protocol** (`method = "nvapi"`): many recent LG monitors
    ignore VCP 0x60 and only switch with LG's own command (VCP 0xF4 sent from
-   I2C source address 0x50). Windows' API cannot send that, so monkvm writes
+   I2C source address 0x50). Windows' API cannot send that, so glide writes
    the DDC frame itself over the **NVIDIA** GPU's I2C bus (NVAPI). On AMD or
    Intel GPUs this method is skipped and standard DDC is tried instead.
    First start picks this automatically for LG (EDID vendor `GSM`) monitors.
@@ -44,7 +44,7 @@ HDMI 1 0x90 (144), HDMI 2 0x91 (145).
 
 ## Tested setups
 
-Add yours! Open a [compatibility report](https://github.com/edaaoneerr/monkvm/issues/new?template=compatibility.yml)
+Add yours! Open a [compatibility report](https://github.com/edaaoneerr/glide/issues/new?template=compatibility.yml)
 or send a pull request that adds a row.
 
 | Monitor | Connection (PC / Mac) | GPU | Switching | Method | Notes | Reported by |

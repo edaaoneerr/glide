@@ -1,6 +1,6 @@
 //! Configuration (TOML).  One file per computer:
-//!   Windows: %APPDATA%\monkvm\config.toml
-//!   macOS:   ~/Library/Application Support/monkvm/config.toml
+//!   Windows: %APPDATA%\glide\config.toml
+//!   macOS:   ~/Library/Application Support/glide/config.toml
 //!
 //! The Windows host owns the monitor layout and hotkeys.  The Mac agent only
 //! needs `[network]` and its local `[mac]` options.  Hotkeys configured on the
@@ -820,27 +820,78 @@ impl Config {
     }
 }
 
+/// Where settings lived before the app was renamed from monkvm to glide.
+pub fn legacy_config_dir() -> PathBuf {
+    let d = config_dir();
+    d.with_file_name("monkvm")
+}
+
+/// First start after the rename: copy the old monkvm settings folder to the
+/// new glide one.  The old folder is left as it was, so going back to an
+/// older (monkvm) version still finds its settings.  Returns true if it
+/// copied anything.
+pub fn migrate_legacy_dir() -> bool {
+    migrate_dir(&legacy_config_dir(), &config_dir())
+}
+
+fn migrate_dir(old: &std::path::Path, new: &std::path::Path) -> bool {
+    if new.join("config.toml").exists() || !old.join("config.toml").exists() {
+        return false;
+    }
+    fn copy(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            let t = to.join(e.file_name());
+            if e.file_type()?.is_dir() {
+                copy(&e.path(), &t)?;
+            } else if !t.exists() {
+                std::fs::copy(e.path(), &t)?;
+            }
+        }
+        Ok(())
+    }
+    copy(old, new).is_ok()
+}
+
 pub fn config_dir() -> PathBuf {
     #[cfg(windows)]
     {
         let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        base.join("monkvm")
+        base.join("glide")
     }
     #[cfg(target_os = "macos")]
     {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        home.join("Library/Application Support/monkvm")
+        home.join("Library/Application Support/glide")
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        home.join(".config/monkvm")
+        home.join(".config/glide")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_dir_is_copied_once() {
+        let base = std::env::temp_dir().join(format!("glide-migrate-{}", std::process::id()));
+        let (old, new) = (base.join("monkvm"), base.join("glide"));
+        std::fs::create_dir_all(old.join("backups")).unwrap();
+        std::fs::write(old.join("config.toml"), "a").unwrap();
+        std::fs::write(old.join("backups/x.toml"), "b").unwrap();
+        assert!(migrate_dir(&old, &new));
+        assert_eq!(std::fs::read_to_string(new.join("config.toml")).unwrap(), "a");
+        assert_eq!(std::fs::read_to_string(new.join("backups/x.toml")).unwrap(), "b");
+        assert!(old.join("config.toml").exists());
+        std::fs::write(new.join("config.toml"), "changed").unwrap();
+        assert!(!migrate_dir(&old, &new));
+        assert_eq!(std::fs::read_to_string(new.join("config.toml")).unwrap(), "changed");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn default_roundtrip_and_bindings() {

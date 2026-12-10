@@ -1,12 +1,12 @@
 [package]
-name = "monkvm-mac"
+name = "glide-mac"
 version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "monkvm-mac"
+name = "glide-mac"
 path = "src/main.rs"
 
 [dependencies]
-monkvm-core = { path = "../core" }
+glide-core = { path = "../core" }
 serde_json = "1"

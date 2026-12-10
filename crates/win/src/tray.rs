@@ -1,10 +1,10 @@
 //! Tray icon + menu, clipboard listener, display/power notifications.
 //! Runs on its own thread so a modal menu never stalls the input thread.
 
-use monkvm_core::prefs::pick;
+use glide_core::prefs::pick;
 use crate::shared::*;
-use monkvm_core::layout::Computer;
-use monkvm_core::{info, warn};
+use glide_core::layout::Computer;
+use glide_core::{info, warn};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
@@ -56,6 +56,47 @@ fn copy_w(dst: &mut [u16], s: &str) {
     dst[w.len()] = 0;
 }
 
+/// The glide icon with a status dot (grey = Mac offline, blue = Windows has
+/// control, orange = the Mac has control), pre-rendered for the usual tray
+/// sizes (100 % .. 300 % scaling).
+const TRAY_PNGS: [[(i32, &[u8]); 6]; 3] = [
+    [
+        (16, include_bytes!("../assets/tray-offline-16.png")),
+        (20, include_bytes!("../assets/tray-offline-20.png")),
+        (24, include_bytes!("../assets/tray-offline-24.png")),
+        (32, include_bytes!("../assets/tray-offline-32.png")),
+        (40, include_bytes!("../assets/tray-offline-40.png")),
+        (48, include_bytes!("../assets/tray-offline-48.png")),
+    ],
+    [
+        (16, include_bytes!("../assets/tray-win-16.png")),
+        (20, include_bytes!("../assets/tray-win-20.png")),
+        (24, include_bytes!("../assets/tray-win-24.png")),
+        (32, include_bytes!("../assets/tray-win-32.png")),
+        (40, include_bytes!("../assets/tray-win-40.png")),
+        (48, include_bytes!("../assets/tray-win-48.png")),
+    ],
+    [
+        (16, include_bytes!("../assets/tray-mac-16.png")),
+        (20, include_bytes!("../assets/tray-mac-20.png")),
+        (24, include_bytes!("../assets/tray-mac-24.png")),
+        (32, include_bytes!("../assets/tray-mac-32.png")),
+        (40, include_bytes!("../assets/tray-mac-40.png")),
+        (48, include_bytes!("../assets/tray-mac-48.png")),
+    ],
+];
+
+/// Tray icon for state `idx` at the system's small-icon size; None if
+/// Windows cannot read the PNG (then the drawn fallback is used).
+unsafe fn glide_icon(idx: usize) -> Option<HICON> {
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
+    let want = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()).max(16);
+    let set = &TRAY_PNGS[idx];
+    let &(size, png) = set.iter().find(|(s, _)| *s >= want).unwrap_or(&set[set.len() - 1]);
+    let h = CreateIconFromResourceEx(png.as_ptr(), png.len() as u32, 1, 0x0003_0000, size, size, 0);
+    (!h.is_null()).then_some(h)
+}
+
 /// A tiny generated icon: two monitors; the colour shows who has control.
 /// `dot` adds a green "connected" dot in the corner.
 unsafe fn make_icon(color: u32, dot: bool) -> HICON {
@@ -94,15 +135,15 @@ pub fn run(shared: Arc<Shared>) {
     let _ = SHARED.set(shared.clone());
     unsafe {
         ICONS = [
-            make_icon(0xFF80_8080, false) as isize, // grey: Mac offline
-            make_icon(0xFF29_7BE6, true) as isize, // blue: Windows has control
-            make_icon(0xFFE6_7E22, true) as isize, // orange: Mac has control
+            glide_icon(0).unwrap_or_else(|| make_icon(0xFF80_8080, false)) as isize, // grey: Mac offline
+            glide_icon(1).unwrap_or_else(|| make_icon(0xFF29_7BE6, true)) as isize, // blue: Windows has control
+            glide_icon(2).unwrap_or_else(|| make_icon(0xFFE6_7E22, true)) as isize, // orange: Mac has control
         ];
         let hinst = GetModuleHandleW(null());
-        let cls = wide("monkvm_tray");
+        let cls = wide("glide_tray");
         let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst, lpszClassName: cls.as_ptr(), ..std::mem::zeroed() };
         RegisterClassW(&wc);
-        let hwnd = CreateWindowExW(0, cls.as_ptr(), wide("monkvm tray").as_ptr(), WS_OVERLAPPED, 0, 0, 0, 0, null_mut(), null_mut(), hinst, null());
+        let hwnd = CreateWindowExW(0, cls.as_ptr(), wide("glide tray").as_ptr(), WS_OVERLAPPED, 0, 0, 0, 0, null_mut(), null_mut(), hinst, null());
         TASKBAR_CREATED = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         shared.tray_hwnd.store(hwnd as isize, Ordering::Release);
         add_icon(hwnd);
@@ -162,7 +203,7 @@ pub fn status_line(sh: &Shared) -> String {
     let tr = turkish(sh);
     let conn = if sh.connected() { pick(tr, "Mac connected", "Mac bağlı") } else { pick(tr, "Mac not connected", "Mac bağlı değil") };
     let err = sh.last_error.lock().unwrap().clone().map(|e| format!(" | {e}")).unwrap_or_default();
-    format!("monkvm | {} | {}: {} | {conn}{err}", mons.join(", "), pick(tr, "Control", "Kontrol"), sh.control().name())
+    format!("glide | {} | {}: {} | {conn}{err}", mons.join(", "), pick(tr, "Control", "Kontrol"), sh.control().name())
 }
 
 unsafe fn update_icon(hwnd: HWND) {
@@ -207,11 +248,11 @@ unsafe fn menu(hwnd: HWND) {
 /// Native menus in Turkish?  (Panel setting, else the Windows UI language.)
 pub fn turkish(sh: &Shared) -> bool {
     let sys = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3FF == 0x1F;
-    monkvm_core::prefs::turkish(&sh.dir, sys)
+    glide_core::prefs::turkish(&sh.dir, sys)
 }
 
-pub fn describe(sh: &Shared, a: &monkvm_core::config::Action) -> String {
-    use monkvm_core::layout::{ControlSpec, SourceOp};
+pub fn describe(sh: &Shared, a: &glide_core::config::Action) -> String {
+    use glide_core::layout::{ControlSpec, SourceOp};
     let tr = turkish(sh);
     let w = sh.world.lock().unwrap();
     let mut parts: Vec<String> = a
@@ -257,7 +298,7 @@ fn on_command(sh: &Arc<Shared>, id: usize) {
             open_path(&p.to_string_lossy());
         }
         ID_LOGS => {
-            if let Some(p) = monkvm_core::logger::path() {
+            if let Some(p) = glide_core::logger::path() {
                 open_path(&p.to_string_lossy());
             }
         }
@@ -268,11 +309,11 @@ fn on_command(sh: &Arc<Shared>, id: usize) {
             }
         }
         ID_AUDIO_OUT => {
-            use monkvm_core::layout::SourceOp;
+            use glide_core::layout::SourceOp;
             crate::audio::set_route(sh, SourceOp::Toggle, SourceOp::Keep)
         }
         ID_AUDIO_MIC => {
-            use monkvm_core::layout::SourceOp;
+            use glide_core::layout::SourceOp;
             crate::audio::set_route(sh, SourceOp::Keep, SourceOp::Toggle)
         }
         ID_QUIT => crate::quit(sh),
@@ -463,8 +504,8 @@ unsafe fn put_format(fmt: u32, data: &[u8]) -> bool {
 
 /// Clipboard with an image (PNG and/or DIB), plus text if present.
 /// None when there is no image: the plain text path handles that.
-fn get_clipboard_rich() -> Option<monkvm_core::clip::ClipData> {
-    use monkvm_core::clip::{dib_to_bmp, ClipData};
+fn get_clipboard_rich() -> Option<glide_core::clip::ClipData> {
+    use glide_core::clip::{dib_to_bmp, ClipData};
     unsafe {
         let png_f = png_format();
         let has_png = png_f != 0 && IsClipboardFormatAvailable(png_f) != 0;
@@ -496,8 +537,8 @@ fn get_clipboard_rich() -> Option<monkvm_core::clip::ClipData> {
 }
 
 /// Put an image (and optional text) from the Mac on the clipboard.
-pub fn set_clipboard_rich(d: &monkvm_core::clip::ClipData) {
-    use monkvm_core::clip::bmp_to_dib;
+pub fn set_clipboard_rich(d: &glide_core::clip::ClipData) {
+    use glide_core::clip::bmp_to_dib;
     unsafe {
         let owner = SHARED.get().map(|s| s.tray_hwnd.load(Ordering::Acquire)).unwrap_or(0);
         for _ in 0..5 {

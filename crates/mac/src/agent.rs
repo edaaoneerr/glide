@@ -4,11 +4,11 @@ use crate::clipboard;
 use crate::displays;
 use crate::ffi::*;
 use crate::inject::Injector;
-use monkvm_core::config::Config;
-use monkvm_core::layout::Rect;
-use monkvm_core::net::{self, Writer};
-use monkvm_core::proto::{self, AgentMsg, HostMsg};
-use monkvm_core::{info, warn};
+use glide_core::config::Config;
+use glide_core::layout::Rect;
+use glide_core::net::{self, Writer};
+use glide_core::proto::{self, AgentMsg, HostMsg};
+use glide_core::{info, warn};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,7 +22,7 @@ pub struct Status {
     pub hotkeys: Vec<(String, u8, u16)>,
     pub error: Option<String>,
     pub host_status: String,
-    pub audio: monkvm_core::audio::Routes,
+    pub audio: glide_core::audio::Routes,
 }
 
 pub struct Agent {
@@ -256,7 +256,7 @@ fn session(host: &str, key: &[u8; 32], hb: u64) -> Result<(), String> {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_else(|| "Mac".into());
     writer
-        .send_msg(&AgentMsg::Hello { version: monkvm_core::PROTOCOL_VERSION, name })
+        .send_msg(&AgentMsg::Hello { version: glide_core::PROTOCOL_VERSION, name })
         .map_err(|e| e.to_string())?;
     let ds = a.inj.lock().unwrap().displays.clone();
     writer.send_msg(&AgentMsg::Displays { displays: ds }).map_err(|e| e.to_string())?;
@@ -286,11 +286,11 @@ fn session(host: &str, key: &[u8; 32], hb: u64) -> Result<(), String> {
 }
 
 /// Image clipboard to Windows in paced chunks (never stalls input traffic).
-fn send_clip_rich(d: monkvm_core::clip::ClipData) {
+fn send_clip_rich(d: glide_core::clip::ClipData) {
     use std::sync::atomic::AtomicU32;
     static NEXT: AtomicU32 = AtomicU32::new(1);
     let size = d.size();
-    let Some(parts) = monkvm_core::clip::split(&d) else {
+    let Some(parts) = glide_core::clip::split(&d) else {
         warn!("clipboard image too large ({size} bytes), not sent");
         return;
     };
@@ -353,7 +353,7 @@ fn handle(m: HostMsg) {
             std::thread::spawn(move || crate::audio::apply(routes, &key, port, buffer_ms, &mic_device));
         }
         HostMsg::ClipChunk { id, last, data } => {
-            static ASM: Mutex<Option<monkvm_core::clip::Assembler>> = Mutex::new(None);
+            static ASM: Mutex<Option<glide_core::clip::Assembler>> = Mutex::new(None);
             let done = ASM.lock().unwrap().get_or_insert_with(Default::default).push(id, last, &data);
             if let Some(d) = done {
                 clipboard::set_rich(&d);

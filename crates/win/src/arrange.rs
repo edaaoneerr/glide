@@ -8,8 +8,8 @@
 //! input path.
 
 use crate::shared::*;
-use monkvm_core::layout::{Computer, Rect};
-use monkvm_core::{info, warn};
+use glide_core::layout::{Computer, Rect};
+use glide_core::{info, warn};
 use std::collections::HashMap;
 use std::ptr::null_mut;
 use std::sync::{Arc, Mutex};
@@ -67,7 +67,7 @@ fn set_primary(sh: &Shared, want: &str) -> bool {
     }
     let target = vis
         .iter()
-        .find(|d| monkvm_core::edid::key_matches(want, &d.0))
+        .find(|d| glide_core::edid::key_matches(want, &d.0))
         .or_else(|| vis.first())
         .copied();
     let Some(t) = target else { return false };

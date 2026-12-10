@@ -1,14 +1,14 @@
-//! In-app updates from GitHub Releases.  monkvm downloads the new exe itself,
+//! In-app updates from GitHub Releases.  glide downloads the new exe itself,
 //! so it carries no "downloaded from the internet" mark (no SmartScreen
 //! prompt), and swaps it in at the fixed install path (no new firewall prompt).
 
 use crate::shared::Shared;
-use monkvm_core::{info, warn};
+use glide_core::{info, warn};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows_sys::Win32::Networking::WinHttp::*;
 
-use monkvm_core::releases::Release;
+use glide_core::releases::Release;
 
 #[derive(Clone, Default)]
 pub struct Status {
@@ -32,8 +32,8 @@ pub fn state_json(shared: &Shared) -> serde_json::Value {
         "available": s.available.as_ref().map(|a| a.version.clone()),
         "busy": s.busy,
         "note": s.note,
-        "beta": monkvm_core::prefs::load(&shared.dir).beta,
-        "versions": monkvm_core::releases::menu(&s.list, 12),
+        "beta": glide_core::prefs::load(&shared.dir).beta,
+        "versions": glide_core::releases::menu(&s.list, 12),
     })
 }
 
@@ -46,7 +46,7 @@ pub fn http_get(url: &str, accept: &str) -> Result<Vec<u8>, String> {
     let rest = url.strip_prefix("https://").ok_or("https only")?;
     let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, "/".into()));
     unsafe {
-        let ses = WinHttpOpen(wide("monkvm-updater").as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0);
+        let ses = WinHttpOpen(wide("glide-updater").as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0);
         if ses.is_null() {
             return Err("WinHttpOpen".into());
         }
@@ -114,15 +114,15 @@ pub fn http_get(url: &str, accept: &str) -> Result<Vec<u8>, String> {
 }
 
 fn fetch() -> Result<Vec<Release>, String> {
-    let body = http_get(monkvm_core::releases::LIST_URL, "application/vnd.github+json")?;
-    monkvm_core::releases::parse(&body, "monkvm.exe")
+    let body = http_get(glide_core::releases::LIST_URL, "application/vnd.github+json")?;
+    glide_core::releases::parse(&body, glide_core::releases::WIN_ASSETS)
 }
 
 pub fn check(shared: &Arc<Shared>) {
-    let beta = monkvm_core::prefs::load(&shared.dir).beta;
+    let beta = glide_core::prefs::load(&shared.dir).beta;
     match fetch() {
         Ok(list) => {
-            let a = monkvm_core::releases::pick(&list, monkvm_core::VERSION, beta).cloned();
+            let a = glide_core::releases::pick(&list, glide_core::VERSION, beta).cloned();
             let mut s = STATUS.lock().unwrap();
             if let Some(r) = &a {
                 if s.available.as_ref().map(|x| &x.version) != Some(&r.version) {
@@ -139,7 +139,7 @@ pub fn check(shared: &Arc<Shared>) {
 
 /// Switch the channel (panel) and look again.
 pub fn set_beta(shared: &Arc<Shared>, beta: bool) {
-    monkvm_core::prefs::set_beta(&shared.dir, beta);
+    glide_core::prefs::set_beta(&shared.dir, beta);
     let sh = shared.clone();
     std::thread::spawn(move || check(&sh));
 }
@@ -182,20 +182,20 @@ pub fn install(shared: Arc<Shared>, version: Option<String>) {
 }
 
 fn tr(sh: &Shared, en: &str, trk: &str) -> String {
-    monkvm_core::prefs::pick(crate::tray::turkish(sh), en, trk).to_string()
+    glide_core::prefs::pick(crate::tray::turkish(sh), en, trk).to_string()
 }
 
 fn do_install(shared: &Arc<Shared>, version: Option<String>) -> Result<(), String> {
     let rel = match version {
         Some(v) => {
             let list = if status().list.is_empty() { fetch()? } else { status().list };
-            monkvm_core::releases::find(&list, &v).cloned().ok_or(format!("v{v} not found"))?
+            glide_core::releases::find(&list, &v).cloned().ok_or(format!("v{v} not found"))?
         }
         None => match status().available {
             Some(a) => a,
             None => {
-                let beta = monkvm_core::prefs::load(&shared.dir).beta;
-                monkvm_core::releases::pick(&fetch()?, monkvm_core::VERSION, beta).cloned().ok_or("up to date")?
+                let beta = glide_core::prefs::load(&shared.dir).beta;
+                glide_core::releases::pick(&fetch()?, glide_core::VERSION, beta).cloned().ok_or("up to date")?
             }
         },
     };
@@ -204,13 +204,13 @@ fn do_install(shared: &Arc<Shared>, version: Option<String>) -> Result<(), Strin
     if data.len() < 1_000_000 || &data[..2] != b"MZ" {
         return Err("downloaded file is not valid".into());
     }
-    monkvm_core::releases::backup_config(&shared.dir, monkvm_core::VERSION, &ver);
+    glide_core::releases::backup_config(&shared.dir, glide_core::VERSION, &ver);
     let dir = crate::install::dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let new = dir.join("monkvm.new.exe");
+    let new = dir.join("glide.new.exe");
     std::fs::write(&new, &data).map_err(|e| format!("write: {e}"))?;
     let target = crate::install::exe();
-    let old = dir.join("monkvm.old.exe");
+    let old = dir.join("glide.old.exe");
     let _ = std::fs::remove_file(&old);
     // A running exe can be renamed (not overwritten): move it aside.
     if target.exists() {
@@ -220,7 +220,7 @@ fn do_install(shared: &Arc<Shared>, version: Option<String>) -> Result<(), Strin
         let _ = std::fs::rename(&old, &target);
         return Err(format!("place new version: {e}"));
     }
-    info!("update: v{} -> v{ver}, restarting", monkvm_core::VERSION);
+    info!("update: v{} -> v{ver}, restarting", glide_core::VERSION);
     let _ = std::fs::write(dir.join("version.txt"), &ver);
     if !crate::install::launch(&target, &["--after-update"]) {
         return Err("could not start the new version".into());

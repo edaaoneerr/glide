@@ -69,7 +69,7 @@ pub fn pick<'a>(turkish: bool, en: &'a str, tr: &'a str) -> &'a str {
 mod tests {
     #[test]
     fn roundtrip() {
-        let d = std::env::temp_dir().join(format!("monkvm-prefs-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("glide-prefs-{}", std::process::id()));
         assert_eq!(super::load(&d), super::UiPrefs::default());
         super::update(&d, Some("en"), None);
         let p = super::update(&d, None, Some("dark"));

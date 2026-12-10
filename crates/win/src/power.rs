@@ -9,8 +9,8 @@
 //! relaxed atomic store per forwarded event.
 
 use crate::shared::Shared;
-use monkvm_core::info;
-use monkvm_core::proto::HostMsg;
+use glide_core::info;
+use glide_core::proto::HostMsg;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -38,7 +38,7 @@ pub fn mac_active(shared: &Arc<Shared>) {
         info!("power: Mac used, waking Windows displays");
         wake_windows();
         shared.send(HostMsg::Power { on: true, idle_secs: 0 });
-        shared.event(crate::shared::Event::DisplaysWoke { by: monkvm_core::layout::Computer::Mac });
+        shared.event(crate::shared::Event::DisplaysWoke { by: glide_core::layout::Computer::Mac });
     }
 }
 
@@ -135,7 +135,7 @@ pub fn run(shared: Arc<Shared>) {
             } else {
                 info!("power: input, Windows displays on (no monitor needs the Mac)");
             }
-            shared.event(crate::shared::Event::DisplaysWoke { by: monkvm_core::layout::Computer::Win });
+            shared.event(crate::shared::Event::DisplaysWoke { by: glide_core::layout::Computer::Win });
         }
     }
 }

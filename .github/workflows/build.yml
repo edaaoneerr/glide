@@ -21,7 +21,7 @@ on:
 # manual run with "release" checked publish a release: pushes to main do not,
 # so merging never updates anyone's installed copy by itself.
 env:
-  MONKVM_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('{0}.{1}', vars.VERSION_BASE || '0.1', github.run_number) }}
+  GLIDE_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('{0}.{1}', vars.VERSION_BASE || '0.1', github.run_number) }}
 
 jobs:
   core-tests:
@@ -29,24 +29,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p monkvm-core
+      - run: cargo test -p glide-core
       - name: Type-check Windows and macOS code
         run: |
           rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin
-          cargo check -p monkvm-win --target x86_64-pc-windows-gnu
-          cargo check -p monkvm-mac --target aarch64-apple-darwin
+          cargo check -p glide-win --target x86_64-pc-windows-gnu
+          cargo check -p glide-mac --target aarch64-apple-darwin
 
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p monkvm-core -p monkvm-win
-      - run: cargo build --release -p monkvm-win
+      - run: cargo test -p glide-core -p glide-win
+      - run: cargo build --release -p glide-win
       - uses: actions/upload-artifact@v4
         with:
-          name: monkvm-windows
-          path: target/release/monkvm.exe
+          name: glide-windows
+          path: target/release/glide.exe
 
   macos:
     runs-on: macos-latest
@@ -55,18 +55,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - run: cargo test -p monkvm-core
+      - run: cargo test -p glide-core
       - run: |
-          cargo build --release -p monkvm-mac --target aarch64-apple-darwin
-          cargo build --release -p monkvm-mac --target x86_64-apple-darwin
+          cargo build --release -p glide-mac --target aarch64-apple-darwin
+          cargo build --release -p glide-mac --target x86_64-apple-darwin
       - name: Universal .app bundle
         run: |
-          APP=dist/monkvm.app
-          mkdir -p $APP/Contents/MacOS
+          APP=dist/glide.app
+          mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
           cp packaging/macos/Info.plist $APP/Contents/Info.plist
-          lipo -create -output $APP/Contents/MacOS/monkvm-mac \
-            target/aarch64-apple-darwin/release/monkvm-mac \
-            target/x86_64-apple-darwin/release/monkvm-mac
+          cp packaging/icons/glide.icns packaging/icons/menubar.png $APP/Contents/Resources/
+          lipo -create -output $APP/Contents/MacOS/glide \
+            target/aarch64-apple-darwin/release/glide-mac \
+            target/x86_64-apple-darwin/release/glide-mac
       - name: Virtual microphone driver (libASPL, MIT)
         continue-on-error: true
         run: |
@@ -79,11 +80,21 @@ jobs:
           cmake --build $RUNNER_TEMP/mic-build --config Release -j 4
           DRV=$(find $RUNNER_TEMP/mic-build -maxdepth 3 -name monkvmMic.driver -type d | head -1)
           test -n "$DRV"
-          mkdir -p dist/monkvm.app/Contents/Resources/licenses
-          cp -R "$DRV" dist/monkvm.app/Contents/Resources/
-          cp $RUNNER_TEMP/libASPL/LICENSE dist/monkvm.app/Contents/Resources/licenses/libASPL-LICENSE.txt
-          codesign --force --sign - --identifier com.monkvm.mic dist/monkvm.app/Contents/Resources/monkvmMic.driver
-          lipo -info dist/monkvm.app/Contents/Resources/monkvmMic.driver/Contents/MacOS/monkvmMic
+          mkdir -p dist/glide.app/Contents/Resources/licenses
+          cp -R "$DRV" dist/glide.app/Contents/Resources/
+          cp $RUNNER_TEMP/libASPL/LICENSE dist/glide.app/Contents/Resources/licenses/libASPL-LICENSE.txt
+          codesign --force --sign - --identifier com.monkvm.mic dist/glide.app/Contents/Resources/monkvmMic.driver
+          lipo -info dist/glide.app/Contents/Resources/monkvmMic.driver/Contents/MacOS/monkvmMic
+      # Installs from before the rename update themselves by downloading
+      # monkvm-mac.zip and expect monkvm.app/Contents/MacOS/monkvm-mac in it.
+      # Ship the same app under that layout too; once it runs it moves
+      # itself to glide.app.  Remove when no monkvm installs are left.
+      - name: Legacy monkvm.app for old updaters
+        run: |
+          set -euo pipefail
+          ditto dist/glide.app dist/monkvm.app
+          mv dist/monkvm.app/Contents/MacOS/glide dist/monkvm.app/Contents/MacOS/monkvm-mac
+          plutil -replace CFBundleExecutable -string monkvm-mac dist/monkvm.app/Contents/Info.plist
       - name: Sign (Developer ID + notarize when secrets exist, else ad-hoc)
         env:
           CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
@@ -93,10 +104,13 @@ jobs:
           NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
         run: |
           set -euo pipefail
-          APP=dist/monkvm.app
+          APP=dist/glide.app
+          LEGACY=dist/monkvm.app
           if [ -z "${CERT_P12:-}" ]; then
             echo "No signing secrets: ad-hoc signature"
-            codesign --force --sign - --identifier com.monkvm.agent -r='designated => identifier "com.monkvm.agent"' $APP
+            for A in $APP $LEGACY; do
+              codesign --force --sign - --identifier com.monkvm.agent -r='designated => identifier "com.monkvm.agent"' $A
+            done
           else
             KC=$RUNNER_TEMP/sign.keychain-db
             KCPW=$(uuidgen)
@@ -115,33 +129,45 @@ jobs:
             ID=$(security find-identity -v -p codesigning $KC | grep "Developer ID Application" | head -1 | awk '{print $2}' || true)
             if [ -z "$ID" ]; then
               echo "::warning::No valid 'Developer ID Application' identity in MACOS_CERT_P12 (export the certificate together with its private key). Falling back to ad-hoc signing."
-              codesign --force --sign - --identifier com.monkvm.agent -r='designated => identifier "com.monkvm.agent"' $APP
-              cd dist && ditto -c -k --keepParent monkvm.app monkvm-mac.zip
+              for A in $APP $LEGACY; do
+                codesign --force --sign - --identifier com.monkvm.agent -r='designated => identifier "com.monkvm.agent"' $A
+              done
+              cd dist && ditto -c -k --keepParent glide.app glide-mac.zip && ditto -c -k --keepParent monkvm.app monkvm-mac.zip
               exit 0
             fi
-            DRV=$APP/Contents/Resources/monkvmMic.driver
-            if [ -d "$DRV" ]; then
-              codesign --force --options runtime --timestamp --sign "$ID" --identifier com.monkvm.mic "$DRV"
-            fi
-            codesign --force --options runtime --timestamp \
-              --entitlements packaging/macos/entitlements.plist --sign "$ID" $APP
-            codesign --verify --strict --verbose=2 $APP
+            for A in $APP $LEGACY; do
+              DRV=$A/Contents/Resources/monkvmMic.driver
+              if [ -d "$DRV" ]; then
+                codesign --force --options runtime --timestamp --sign "$ID" --identifier com.monkvm.mic "$DRV"
+              fi
+              codesign --force --options runtime --timestamp \
+                --entitlements packaging/macos/entitlements.plist --sign "$ID" $A
+              codesign --verify --strict --verbose=2 $A
+            done
             if [ -n "${NOTARY_P8:-}" ] && { [ -z "${NOTARY_KEY_ID:-}" ] || [ -z "${NOTARY_ISSUER:-}" ]; }; then
               echo "::warning::NOTARY_KEY_ID or NOTARY_ISSUER_ID is empty: signed but not notarized"
             elif [ -n "${NOTARY_P8:-}" ]; then
               echo "$NOTARY_P8" | tr -d ' \r\n' | base64 --decode > $RUNNER_TEMP/key.p8
-              ditto -c -k --keepParent $APP $RUNNER_TEMP/notarize.zip
+              # One submission for both apps.
+              mkdir -p $RUNNER_TEMP/notarize
+              ditto $APP $RUNNER_TEMP/notarize/glide.app
+              ditto $LEGACY $RUNNER_TEMP/notarize/monkvm.app
+              ditto -c -k $RUNNER_TEMP/notarize $RUNNER_TEMP/notarize.zip
               xcrun notarytool submit $RUNNER_TEMP/notarize.zip --wait \
                 --key $RUNNER_TEMP/key.p8 --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
-              xcrun stapler staple $APP
-              spctl --assess --type execute --verbose $APP
+              for A in $APP $LEGACY; do
+                xcrun stapler staple $A
+                spctl --assess --type execute --verbose $A
+              done
             fi
           fi
-          cd dist && ditto -c -k --keepParent monkvm.app monkvm-mac.zip
+          cd dist && ditto -c -k --keepParent glide.app glide-mac.zip && ditto -c -k --keepParent monkvm.app monkvm-mac.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: monkvm-macos
-          path: dist/monkvm-mac.zip
+          name: glide-macos
+          path: |
+            dist/glide-mac.zip
+            dist/monkvm-mac.zip
 
   release:
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release)
@@ -160,19 +186,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          V="${MONKVM_VERSION#v}"
+          V="${GLIDE_VERSION#v}"
           NOTES="src/packaging/release-notes.md"
+          # Old names for installs from before the rename (monkvm): their
+          # updaters only look for these.  Same files.
+          mkdir -p legacy
+          cp dist/glide-windows/glide.exe legacy/monkvm.exe
+          LEGACY="legacy/monkvm.exe dist/glide-macos/monkvm-mac.zip"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             # The tag already exists: attach the binaries to it.
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --title "monkvm $V" --notes-file "$NOTES" --generate-notes \
-              dist/monkvm-windows/monkvm.exe dist/monkvm-macos/monkvm-mac.zip
+              --title "glide $V" --notes-file "$NOTES" --generate-notes \
+              dist/glide-windows/glide.exe dist/glide-macos/glide-mac.zip $LEGACY
           else
             PRE=""; KIND="Stable build"
             if [ "${{ inputs.channel }}" != "stable" ]; then PRE="--prerelease"; KIND="Test build (Beta channel)"; fi
             gh release create "v$V" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" $PRE \
-              --title "monkvm $V" --notes "$KIND ${{ github.run_number }} from ${{ github.ref_name }} @ ${GITHUB_SHA::7}" \
-              dist/monkvm-windows/monkvm.exe dist/monkvm-macos/monkvm-mac.zip
+              --title "glide $V" --notes "$KIND ${{ github.run_number }} from ${{ github.ref_name }} @ ${GITHUB_SHA::7}" \
+              dist/glide-windows/glide.exe dist/glide-macos/glide-mac.zip $LEGACY
             # Only one test build at a time: drop the older pre-releases (and
             # their tags).  Stable releases are never touched.
             if [ -n "$PRE" ]; then
