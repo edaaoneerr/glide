@@ -4,7 +4,7 @@
 <dict>
   <key>CFBundleName</key><string>Glide</string>
   <key>CFBundleDisplayName</key><string>Glide</string>
-  <key>CFBundleIdentifier</key><string>com.monkvm.agent</string>
+  <key>CFBundleIdentifier</key><string>com.glide.agent</string>
   <key>CFBundleExecutable</key><string>glide</string>
   <key>CFBundleIconFile</key><string>glide</string>
   <key>CFBundlePackageType</key><string>APPL</string>

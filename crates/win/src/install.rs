@@ -7,11 +7,7 @@
 //! the "downloaded from the internet" mark, points "start with Windows" and a
 //! Start menu shortcut at it, starts that copy and exits.  Settings stay in
 //! %APPDATA%\glide and are not touched.
-//!
-//! The app used to be called monkvm (%LOCALAPPDATA%\Programs\monkvm\
-//! monkvm.exe).  An old copy updating itself starts this exe from there; it
-//! then installs itself here like any download, and the installed copy
-//! removes the old folder, Start menu entry and autostart value.
+
 
 use glide_core::{info, warn};
 use std::os::windows::process::CommandExt;
@@ -20,7 +16,6 @@ use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MUTEX: &str = "Local\\glide-single-instance";
-const LEGACY_MUTEX: &str = "Local\\monkvm-single-instance";
 
 pub fn dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
@@ -40,19 +35,19 @@ fn same_path(a: &Path, b: &Path) -> bool {
     n(a) == n(b)
 }
 
-/// Is another Glide (or an old monkvm) running?
+/// Is another Glide running?
 pub fn other_instance() -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
-    [MUTEX, LEGACY_MUTEX].iter().any(|m| unsafe {
-        let h = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(m).as_ptr());
+    unsafe {
+        let h = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(MUTEX).as_ptr());
         if h.is_null() {
             false
         } else {
             CloseHandle(h);
             true
         }
-    })
+    }
 }
 
 /// Ask a running Glide to quit and wait until it has.
@@ -60,11 +55,9 @@ pub fn stop_other(timeout: Duration) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
     let t = Instant::now();
     unsafe {
-        for class in ["glide_tray", "monkvm_tray"] {
-            let h = FindWindowW(wide(class).as_ptr(), std::ptr::null());
-            if !h.is_null() {
-                PostMessageW(h, WM_CLOSE, 0, 0);
-            }
+        let h = FindWindowW(wide("glide_tray").as_ptr(), std::ptr::null());
+        if !h.is_null() {
+            PostMessageW(h, WM_CLOSE, 0, 0);
         }
     }
     while other_instance() {
@@ -111,7 +104,6 @@ pub fn ensure_installed() -> bool {
     if same_path(&me, &target) {
         // Leftover from an update.
         let _ = std::fs::remove_file(dir().join("glide.old.exe"));
-        remove_legacy();
         if installed_version().as_deref() != Some(glide_core::VERSION) {
             write_version();
         }
@@ -171,7 +163,7 @@ fn install_from(me: &Path) -> Result<(), String> {
 
 /// Point autostart and the Start menu at the installed copy.
 fn after_install(target: &Path) {
-    if crate::autostart::enabled() || crate::autostart::legacy_enabled() {
+    if crate::autostart::enabled() {
         if let Err(e) = crate::autostart::set_path(true, target) {
             warn!("install: autostart: {e}");
         }
@@ -192,52 +184,6 @@ fn after_install(target: &Path) {
             warn!("install: Start menu shortcut not created");
         }
     }
-}
-
-fn legacy_dir() -> PathBuf {
-    dir().with_file_name("monkvm")
-}
-
-/// Take away what the old monkvm install left behind (only things that
-/// pointed at the old exe; settings stay in %APPDATA%\monkvm for going back).
-fn remove_legacy() {
-    let old = legacy_dir();
-    let old_lnk = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(r"Microsoft\Windows\Start Menu\Programs\monkvm.lnk"));
-    let had_autostart = crate::autostart::legacy_enabled();
-    if !old.exists() && !had_autostart && !old_lnk.as_ref().is_some_and(|l| l.exists()) {
-        return;
-    }
-    info!("install: removing the old monkvm install");
-    if had_autostart {
-        if let Err(e) = crate::autostart::set_path(true, &exe()) {
-            warn!("install: autostart: {e}");
-        }
-        crate::autostart::remove_legacy();
-    }
-    if let Some(l) = old_lnk {
-        let _ = std::fs::remove_file(l);
-    }
-    let pinned = crate::autostart::legacy_tray_pinned();
-    std::thread::spawn(move || {
-        // The old exe may still be exiting; keep trying for a while.
-        for _ in 0..60 {
-            if !old.exists() || std::fs::remove_dir_all(&old).is_ok() {
-                break;
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
-        // Keep the tray icon next to the clock if the old one was: Windows
-        // creates the setting for the new exe once its icon has been shown.
-        if pinned {
-            for _ in 0..60 {
-                if crate::autostart::tray_pinned().is_some() {
-                    let _ = crate::autostart::set_tray_pinned(true);
-                    break;
-                }
-                std::thread::sleep(Duration::from_secs(2));
-            }
-        }
-    });
 }
 
 pub fn launch(exe: &Path, args: &[&str]) -> bool {

@@ -16,10 +16,8 @@ pub struct Release {
 }
 
 /// This platform's release asset: the first name a release carries wins.
-/// Releases from before the rename only have the old monkvm names, so they
-/// stay installable ("install another version").
-pub const WIN_ASSETS: &[&str] = &["glide.exe", "monkvm.exe"];
-pub const MAC_ASSETS: &[&str] = &["glide-mac.zip", "monkvm-mac.zip"];
+pub const WIN_ASSETS: &[&str] = &["glide.exe"];
+pub const MAC_ASSETS: &[&str] = &["glide-mac.zip"];
 
 /// Parse the GitHub releases list, keeping releases that carry one of
 /// `assets` (WIN_ASSETS or MAC_ASSETS), newest version first.
@@ -71,8 +69,8 @@ mod tests {
     use super::*;
 
     const J: &str = r#"[
-      {"tag_name":"v0.1.30","prerelease":true,"draft":false,"assets":[{"name":"monkvm.exe","browser_download_url":"https://x/old30.exe"},{"name":"glide.exe","browser_download_url":"https://x/30.exe"},{"name":"glide-mac.zip","browser_download_url":"https://x/30.zip"}]},
-      {"tag_name":"v0.1.25","prerelease":false,"draft":false,"assets":[{"name":"monkvm.exe","browser_download_url":"https://x/25.exe"},{"name":"monkvm-mac.zip","browser_download_url":"https://x/25.zip"}]},
+      {"tag_name":"v0.1.30","prerelease":true,"draft":false,"assets":[{"name":"glide.exe","browser_download_url":"https://x/30.exe"},{"name":"glide-mac.zip","browser_download_url":"https://x/30.zip"}]},
+      {"tag_name":"v0.1.25","prerelease":false,"draft":false,"assets":[{"name":"glide.exe","browser_download_url":"https://x/25.exe"},{"name":"glide-mac.zip","browser_download_url":"https://x/25.zip"}]},
       {"tag_name":"v0.1.9","prerelease":false,"draft":false,"assets":[{"name":"glide.exe","browser_download_url":"https://x/9.exe"}]},
       {"tag_name":"v0.1.31","prerelease":false,"draft":true,"assets":[{"name":"glide.exe","browser_download_url":"https://x/31.exe"}]}
     ]"#;

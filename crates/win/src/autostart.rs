@@ -11,8 +11,6 @@ use windows_sys::Win32::System::Registry::*;
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const NAME: &str = "glide";
-/// The Run value from before the rename (monkvm).
-const LEGACY_NAME: &str = "monkvm";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -36,20 +34,6 @@ pub fn enabled() -> bool {
     unsafe {
         let mut size = 0u32;
         RegGetValueW(HKEY_CURRENT_USER, wide(RUN).as_ptr(), wide(NAME).as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), &mut size) == 0
-    }
-}
-
-/// "Start with Windows" was on under the old name (monkvm).
-pub fn legacy_enabled() -> bool {
-    unsafe {
-        let mut size = 0u32;
-        RegGetValueW(HKEY_CURRENT_USER, wide(RUN).as_ptr(), wide(LEGACY_NAME).as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), &mut size) == 0
-    }
-}
-
-pub fn remove_legacy() {
-    unsafe {
-        RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(RUN).as_ptr(), wide(LEGACY_NAME).as_ptr());
     }
 }
 
@@ -112,11 +96,6 @@ unsafe fn our_icon_keys() -> Vec<String> {
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
     let name = std::path::Path::new(&exe).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     icon_keys(&exe, &name, "glide")
-}
-
-/// Was the old (monkvm) tray icon set to show next to the clock?
-pub fn legacy_tray_pinned() -> bool {
-    unsafe { icon_keys("", "monkvm.exe", "monkvm").iter().any(|k| promoted(k)) }
 }
 
 unsafe fn promoted(k: &str) -> bool {

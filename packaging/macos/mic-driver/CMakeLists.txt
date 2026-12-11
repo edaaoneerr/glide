@@ -1,7 +1,7 @@
 # Glide virtual microphone (built in CI on macOS)
 cmake_minimum_required(VERSION 3.12.0)
 
-project(monkvmMic CXX)
+project(glideMic CXX)
 
 # set compiler options
 set(CMAKE_CXX_STANDARD 17)
@@ -10,12 +10,12 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # set to non-empty string to enable code signing
 set(CODESIGN_ID "" CACHE STRING "Codesign ID")
 
-set(DRIVER_NAME "monkvmMic")
+set(DRIVER_NAME "glideMic")
 set(DRIVER_VERSION "2.0.0")
-set(DRIVER_COPYRIGHT "monkvm")
-set(DRIVER_IDENTIFIER "com.monkvm.mic")
-set(DRIVER_UID "6E1B7C3A-2F4D-4B8E-9C61-5A0D3E7F9B24")
-set(DRIVER_ENTRYPOINT "MonkvmMicEntryPoint")
+set(DRIVER_COPYRIGHT "Glide")
+set(DRIVER_IDENTIFIER "com.glide.mic")
+set(DRIVER_UID "D286C8DE-54A2-4537-BB19-5BB218A6886F")
+set(DRIVER_ENTRYPOINT "GlideMicEntryPoint")
 
 # report configuration to console
 message(STATUS "Driver name - ${DRIVER_NAME}")
@@ -29,7 +29,7 @@ set(LIBASPL_SOURCE_DIR "" CACHE PATH "libASPL source checkout")
 
 # add rules for building libASPL and installing it into a prefix
 string(REPLACE ";" "|" CMAKE_OSX_ARCHITECTURES_ESC "${CMAKE_OSX_ARCHITECTURES}")
-set(LIBASPL_TARGET monkvmMic_libASPL)
+set(LIBASPL_TARGET glideMic_libASPL)
 include(ExternalProject)
 ExternalProject_Add(${LIBASPL_TARGET}
   SOURCE_DIR ${LIBASPL_SOURCE_DIR}

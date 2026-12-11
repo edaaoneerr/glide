@@ -225,15 +225,10 @@ mod app {
             args.clear();
             crate::install::wait_other(std::time::Duration::from_secs(15));
         }
-        // Renamed from monkvm: bring the old settings along (copy).
-        let migrated = glide_core::config::migrate_legacy_dir();
         let dir = config_dir();
         let cfg_path = dir.join("config.toml");
         if args.is_empty() {
             glide_core::logger::init(dir.clone());
-            if migrated {
-                info!("settings copied from {}", glide_core::config::legacy_config_dir().display());
-            }
             if crate::install::ensure_installed() {
                 return; // the installed copy was started instead
             }

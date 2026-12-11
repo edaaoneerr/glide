@@ -38,7 +38,29 @@ mod winmove;
 #[cfg(target_os = "macos")]
 fn plist_path() -> std::path::PathBuf {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-    home.join("Library/LaunchAgents/com.monkvm.agent.plist")
+    home.join("Library/LaunchAgents/com.glide.agent.plist")
+}
+
+/// Other launch agents that start this app (left behind when the bundle id
+/// changed): remove them and keep only ours.  Returns true if any was found.
+#[cfg(target_os = "macos")]
+fn adopt_other_login_items() -> bool {
+    let ours = plist_path();
+    let Some(dir) = ours.parent() else { return false };
+    let Ok(rd) = std::fs::read_dir(dir) else { return false };
+    let mut found = false;
+    for e in rd.flatten() {
+        let p = e.path();
+        if p == ours || p.extension().and_then(|x| x.to_str()) != Some("plist") {
+            continue;
+        }
+        let Ok(t) = std::fs::read_to_string(&p) else { continue };
+        if t.to_ascii_lowercase().contains("/contents/macos/glide</string>") && std::fs::remove_file(&p).is_ok() {
+            glide_core::info!("removed old login item {}", p.display());
+            found = true;
+        }
+    }
+    found
 }
 
 #[cfg(target_os = "macos")]
@@ -57,7 +79,7 @@ pub fn set_login_item(on: bool) -> Result<(), String> {
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>Label</key><string>com.monkvm.agent</string>
+<key>Label</key><string>com.glide.agent</string>
 <key>ProgramArguments</key><array><string>{}</string></array>
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
@@ -112,8 +134,6 @@ pub fn diag() -> String {
 #[cfg(target_os = "macos")]
 fn main() {
     use glide_core::config::{config_dir, Config};
-    // Renamed from monkvm: bring the old settings along (copy).
-    let migrated = glide_core::config::migrate_legacy_dir();
     let dir = config_dir();
     let cfg_path = dir.join("config.toml");
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -157,15 +177,12 @@ fn main() {
     }
     glide_core::logger::init(dir.clone());
     glide_core::info!("glide-mac {} starting, config {}", glide_core::VERSION, cfg_path.display());
-    if migrated {
-        glide_core::info!("settings copied from {}", glide_core::config::legacy_config_dir().display());
-    }
-    if update::rename_legacy_bundle(&dir) {
+    if update::ensure_bundle_name(&dir) {
         return; // started again from Glide.app
     }
     // Keep the login item pointing at this copy (the app moved or its
     // executable was renamed).
-    if login_item_enabled() {
+    if adopt_other_login_items() || login_item_enabled() {
         let _ = set_login_item(true);
     }
     if !ui::accessibility_ok(true) {

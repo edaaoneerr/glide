@@ -301,8 +301,8 @@ std::shared_ptr<aspl::Driver> CreateDriver()
     aspl::DeviceParameters params;
     params.Name = DefaultName;
     params.Manufacturer = "Glide";
-    params.DeviceUID = "com.monkvm.mic.device";
-    params.ModelUID = "com.monkvm.mic.model";
+    params.DeviceUID = "com.glide.mic.device";
+    params.ModelUID = "com.glide.mic.model";
     params.SampleRate = SampleRate;
     params.ChannelCount = ChannelCount;
 
@@ -324,7 +324,7 @@ std::shared_ptr<aspl::Driver> CreateDriver()
 
 } // namespace
 
-extern "C" void* MonkvmMicEntryPoint(CFAllocatorRef, CFUUIDRef typeUUID)
+extern "C" void* GlideMicEntryPoint(CFAllocatorRef, CFUUIDRef typeUUID)
 {
     if (!CFEqual(typeUUID, kAudioServerPlugInTypeUUID)) {
         return nullptr;

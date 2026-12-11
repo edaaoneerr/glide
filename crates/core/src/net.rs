@@ -122,8 +122,8 @@ pub fn accept(stream: TcpStream, key: &[u8; 32]) -> io::Result<(Reader, Writer)>
 const PAIR_PATTERN: &str = "Noise_NN_25519_ChaChaPoly_BLAKE2s";
 pub const PAIR_PORT: u16 = 24814;
 pub const DISCOVERY_PORT: u16 = 24813;
-pub const DISCOVER_ASK: &[u8] = b"MONKVM?1";
-pub const DISCOVER_REPLY: &[u8] = b"MONKVM!1";
+pub const DISCOVER_ASK: &[u8] = b"GLIDE?1";
+pub const DISCOVER_REPLY: &[u8] = b"GLIDE!1";
 
 fn code_from_hash(h: &[u8]) -> String {
     let v = u32::from_le_bytes([h[0], h[1], h[2], h[3]]) % 1_000_000;

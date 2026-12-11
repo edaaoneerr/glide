@@ -279,7 +279,7 @@ const SCOPE_IN: u32 = fourcc(b"inpt");
 
 /// Our virtual microphone, by UID (its name follows the Windows microphone).
 pub(crate) unsafe fn our_mic() -> Option<AudioObjectID> {
-    devices().into_iter().find(|&d| get_string(d, b"uid ").as_deref() == Some("com.monkvm.mic.device"))
+    devices().into_iter().find(|&d| get_string(d, b"uid ").as_deref() == Some("com.glide.mic.device"))
 }
 
 /// Name of the Mac's default input (for diagnostics).
@@ -383,7 +383,7 @@ pub fn mic_level() -> Option<u32> {
 
 static LAST: Mutex<Option<(Routes, Vec<u8>, u16, u32, String)>> = Mutex::new(None);
 
-const MIC_DRIVER_PATH: &str = "/Library/Audio/Plug-Ins/HAL/monkvmMic.driver";
+const MIC_DRIVER_PATH: &str = "/Library/Audio/Plug-Ins/HAL/glideMic.driver";
 pub const MIC_MISSING: &str = "Mac'te sanal mikrofon kurulu değil: Mac'teki Glide panelinden \"Kur\"a bas";
 
 pub fn mic_driver_installed() -> bool {
@@ -433,7 +433,7 @@ pub fn install_mic_driver(
         let pick = |en: &str, trs: &str| glide_core::prefs::pick(tr, en, trs).to_string();
         let r = (|| -> Result<(), String> {
             let exe = std::env::current_exe().unwrap_or_default();
-            let res = exe.parent().and_then(|p| p.parent()).map(|c| c.join("Resources/monkvmMic.driver"));
+            let res = exe.parent().and_then(|p| p.parent()).map(|c| c.join("Resources/glideMic.driver"));
             let Some(src) = res.filter(|p| p.exists()) else {
                 return Err(pick("this build has no driver", "sürücü bu sürümde yok"));
             };
@@ -447,7 +447,7 @@ pub fn install_mic_driver(
             step(2);
             let src = src.to_string_lossy().to_string();
             let script = format!(
-                "mkdir -p /Library/Audio/Plug-Ins/HAL && rm -rf '{dst}' && cp -R '{src}' '{dst}' && chown -R root:wheel '{dst}'",
+                "mkdir -p /Library/Audio/Plug-Ins/HAL && for d in /Library/Audio/Plug-Ins/HAL/*.driver; do grep -lqs MKVH \"$d\"/Contents/MacOS/* && rm -rf \"$d\"; done; rm -rf '{dst}' && cp -R '{src}' '{dst}' && chown -R root:wheel '{dst}'",
                 dst = MIC_DRIVER_PATH,
                 src = src.replace('\'', "'\\''")
             );
@@ -1568,7 +1568,7 @@ pub fn mic_driver_state() -> &'static str {
         return "missing";
     }
     let exe = std::env::current_exe().unwrap_or_default();
-    let bundled = exe.parent().and_then(|p| p.parent()).map(|c| c.join("Resources/monkvmMic.driver/Contents/Info.plist"));
+    let bundled = exe.parent().and_then(|p| p.parent()).map(|c| c.join("Resources/glideMic.driver/Contents/Info.plist"));
     let installed = std::path::Path::new(MIC_DRIVER_PATH).join("Contents/Info.plist");
     match (bundled.and_then(|p| std::fs::read(p).ok()), std::fs::read(installed).ok()) {
         (Some(a), Some(b)) if a != b => "outdated",
