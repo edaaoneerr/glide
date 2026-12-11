@@ -3,7 +3,7 @@
 use crate::ddc;
 use crate::displays;
 use crate::shared::Shared;
-use monkvm_core::layout::Computer;
+use glide_core::layout::Computer;
 use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -29,7 +29,7 @@ pub fn process_usage() -> (f64, u64) {
 }
 
 /// Standalone part (works without the app running): displays + DDC.
-pub fn hardware_report(cfg: &monkvm_core::config::Config) -> String {
+pub fn hardware_report(cfg: &glide_core::config::Config) -> String {
     let mut s = String::new();
     let ds = displays::enumerate();
     let _ = writeln!(s, "== Windows displays ({}) ==", ds.len());
@@ -42,7 +42,7 @@ pub fn hardware_report(cfg: &monkvm_core::config::Config) -> String {
     }
     let _ = writeln!(s, "\n== Configured monitors ==");
     for m in &cfg.monitors {
-        let found = ds.iter().find(|d| monkvm_core::edid::key_matches(&m.id, &d.os.key));
+        let found = ds.iter().find(|d| glide_core::edid::key_matches(&m.id, &d.os.key));
         let _ = writeln!(
             s,
             "{} ({}) phys [{},{} {}x{}] -> {}",
@@ -90,7 +90,7 @@ pub fn hardware_report(cfg: &monkvm_core::config::Config) -> String {
 
 pub fn write_report(sh: &Arc<Shared>) -> PathBuf {
     let cfg = sh.cfg.read().unwrap().clone();
-    let mut s = format!("monkvm {} diagnostics\nconfig: {}\n\n", monkvm_core::VERSION, sh.cfg_path.display());
+    let mut s = format!("Glide {} diagnostics\nconfig: {}\n\n", glide_core::VERSION, sh.cfg_path.display());
     {
         let w = sh.world.lock().unwrap();
         let _ = writeln!(s, "control: {:?}  mac connected: {}  peer: {:?}", sh.control(), w.mac_connected, sh.peer.lock().unwrap());

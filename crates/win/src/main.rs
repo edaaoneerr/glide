@@ -1,9 +1,9 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-//! monkvm for Windows (the host: keyboard and mouse are attached here).
+//! Glide for Windows (the host: keyboard and mouse are attached here).
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("monkvm-win only runs on Windows");
+    eprintln!("glide-win only runs on Windows");
 }
 
 #[cfg(windows)]
@@ -31,6 +31,8 @@ mod install;
 #[cfg(windows)]
 mod mute;
 #[cfg(windows)]
+mod vcable;
+#[cfg(windows)]
 mod net_host;
 #[cfg(windows)]
 mod panel;
@@ -49,9 +51,9 @@ pub use app::{detected_config, quit, reload_config, save_state};
 #[cfg(windows)]
 mod app {
     use crate::shared::*;
-    use monkvm_core::config::{config_dir, Config};
-    use monkvm_core::layout::{Computer, World};
-    use monkvm_core::{error, info, warn};
+    use glide_core::config::{config_dir, Config};
+    use glide_core::layout::{Computer, World};
+    use glide_core::{error, info, warn};
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
     use std::sync::{mpsc, Arc, Mutex, RwLock};
@@ -100,7 +102,7 @@ mod app {
             .filter(|d| !d.os.key.starts_with("GDI:"))
             .map(|d| {
                 let p = if d.os.builtin { Default::default() } else { crate::ddc::probe(d) };
-                monkvm_core::config::DetectedMonitor {
+                glide_core::config::DetectedMonitor {
                     key: d.os.key.clone(),
                     friendly: d.os.name.clone(),
                     x: d.os.rect.x,
@@ -139,11 +141,11 @@ mod app {
             return cfg;
         }
         let ds = crate::displays::enumerate();
-        if !ext.iter().all(|m| ds.iter().any(|d| monkvm_core::edid::key_matches(&m.id, &d.os.key))) {
+        if !ext.iter().all(|m| ds.iter().any(|d| glide_core::edid::key_matches(&m.id, &d.os.key))) {
             return cfg;
         }
         let Some(main) = ds.iter().find(|d| d.os.rect.x == 0.0 && d.os.rect.y == 0.0) else { return cfg };
-        let Some(m) = ext.iter().find(|m| monkvm_core::edid::key_matches(&m.id, &main.os.key)) else { return cfg };
+        let Some(m) = ext.iter().find(|m| glide_core::edid::key_matches(&m.id, &main.os.key)) else { return cfg };
         cfg.mac.primary = m.id.clone();
         info!("main display remembered: {} ({})", m.name, m.id);
         if let Err(e) = cfg.save(path) {
@@ -201,7 +203,7 @@ mod app {
     }
 
     fn usage() -> &'static str {
-        "monkvm [seçenek]\n\
+        "Glide [seçenek]\n\
          (seçeneksiz)              tepside çalıştır\n\
          --diag                    ekran/DDC teşhis raporu yazdır\n\
          --switch <monitör> <win|mac>   tek bir monitörün girişini değiştir (test)\n\
@@ -217,16 +219,16 @@ mod app {
                 windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
             );
         }
-        let dir = config_dir();
-        let cfg_path = dir.join("config.toml");
         let mut args: Vec<String> = std::env::args().skip(1).collect();
         if args.first().map(|s| s.as_str()) == Some("--after-update") {
             // Started by the updater: wait for the old version to exit.
             args.clear();
             crate::install::wait_other(std::time::Duration::from_secs(15));
         }
+        let dir = config_dir();
+        let cfg_path = dir.join("config.toml");
         if args.is_empty() {
-            monkvm_core::logger::init(dir.clone());
+            glide_core::logger::init(dir.clone());
             if crate::install::ensure_installed() {
                 return; // the installed copy was started instead
             }
@@ -251,7 +253,7 @@ mod app {
         match args.first().map(|s| s.as_str()) {
             None => {}
             Some("--version") => {
-                println!("monkvm {}", monkvm_core::VERSION);
+                println!("Glide {}", glide_core::VERSION);
                 return;
             }
             Some("--diag") => {
@@ -263,14 +265,14 @@ mod app {
                 return;
             }
             Some("--switch") if args.len() == 3 => {
-                monkvm_core::logger::init(dir.clone());
+                glide_core::logger::init(dir.clone());
                 let to = Computer::parse(&args[2]).expect("win|mac");
                 let Some(m) = cfg.monitors.iter().find(|m| m.name.eq_ignore_ascii_case(&args[1])) else {
                     eprintln!("monitör yok: {}", args[1]);
                     std::process::exit(2);
                 };
                 let ds = crate::displays::enumerate();
-                let Some(d) = ds.iter().find(|d| monkvm_core::edid::key_matches(&m.id, &d.os.key)) else {
+                let Some(d) = ds.iter().find(|d| glide_core::edid::key_matches(&m.id, &d.os.key)) else {
                     eprintln!("{} ({}) Windows'ta bulunamadı", m.name, m.id);
                     std::process::exit(1);
                 };
@@ -307,7 +309,7 @@ mod app {
 
         // Single instance.
         unsafe {
-            let name: Vec<u16> = "Local\\monkvm-single-instance\0".encode_utf16().collect();
+            let name: Vec<u16> = "Local\\glide-single-instance\0".encode_utf16().collect();
             windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 1, name.as_ptr());
             if windows_sys::Win32::Foundation::GetLastError() == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS {
                 return;
@@ -315,7 +317,7 @@ mod app {
         }
         let cfg = learn_primary(cfg, &cfg_path);
         crate::mute::init(dir.clone());
-        info!("monkvm {} starting, config {}", monkvm_core::VERSION, cfg_path.display());
+        info!("Glide {} starting, config {}", glide_core::VERSION, cfg_path.display());
         let (bindings, errs) = cfg.bindings();
         for e in &errs {
             warn!("config: {e}");

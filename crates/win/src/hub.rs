@@ -4,10 +4,10 @@
 use crate::ddc;
 use crate::displays;
 use crate::shared::*;
-use monkvm_core::config::Action;
-use monkvm_core::layout::{Computer, Route, World};
-use monkvm_core::proto::{AgentMsg, HostMsg};
-use monkvm_core::{error, info, warn};
+use glide_core::config::Action;
+use glide_core::layout::{Computer, Route, World};
+use glide_core::proto::{AgentMsg, HostMsg};
+use glide_core::{error, info, warn};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -22,10 +22,20 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
     let mut display_change_at: Option<Instant> = None;
     let poll = shared.cfg.read().unwrap().detect.poll_secs;
     let mut last_poll = Instant::now();
+    // After the Mac leaves (sleep, shutdown), monitors that showed it often
+    // switch to Windows by themselves without any display event here: re-read
+    // their inputs for a while so the cursor can enter them.
+    let mut mac_gone_at: Option<Instant> = None;
+    let mut gone_poll = Instant::now();
+    // Displays turned back on by [power]: the computer whose picture comes
+    // first (usually Windows, whose mouse woke everything) makes monitors
+    // with automatic input selection switch to it.  Put every monitor back
+    // on the input it showed before (stage 1), then re-read (stage 2).
+    let mut woke_at: Option<(Instant, u8, Computer)> = None;
 
     refresh_win_displays(&shared);
-    // The monitors may have been switched while we were not running.
-    detect_sources(&shared, true);
+    // No DDC read-back of inputs (monitors report the selected input, not
+    // the shown one): state.toml holds what Glide last did.
     loop {
         let ev = match rx.recv_timeout(hb) {
             Ok(e) => Some(e),
@@ -40,11 +50,13 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 if let Some(a) = a {
                     execute(&shared, &a);
                     own_switch_at = Instant::now();
+                    woke_at = None; // the person chose: don't undo it
                 }
             }
             Some(Event::Action(a)) => {
                 execute(&shared, &a);
                 own_switch_at = Instant::now();
+                woke_at = None;
             }
             Some(Event::ControlChanged(_)) => shared.tray_refresh(),
             Some(Event::Connected { name, peer }) => {
@@ -58,6 +70,11 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 shared.set_error(None);
                 crate::audio::new_session();
                 crate::audio::apply(&shared);
+                // Inputs may have changed while the Mac was away.
+                mac_gone_at = None;
+                MAC_DARK.store(false, Ordering::Relaxed);
+                crate::power::send_keep_awake(&shared);
+                crate::power::learn_mac_hw(&shared, &peer);
             }
             Some(Event::Disconnected { reason }) => {
                 warn!("Mac disconnected: {reason}");
@@ -71,6 +88,9 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 }
                 shared.input(InputCmd::Refresh);
                 shared.tray_refresh();
+                mac_gone_at = Some(Instant::now());
+                gone_poll = Instant::now();
+                *PENDING_SINCE.lock().unwrap() = None;
             }
             Some(Event::Agent(m)) => {
                 last_seen = Instant::now();
@@ -80,6 +100,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 display_change_at = Some(Instant::now());
             }
             Some(Event::DetectSources) => detect_sources(&shared, true),
+            Some(Event::DisplaysWoke { by }) => woke_at = Some((Instant::now(), 0, by)),
             Some(Event::Suspending) => {
                 info!("system suspending: control -> Windows");
                 if shared.control() == Computer::Mac {
@@ -105,9 +126,37 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
             if t.elapsed() > Duration::from_millis(400) {
                 display_change_at = None;
                 refresh_win_displays(&shared);
-                if shared.cfg.read().unwrap().detect.on_display_change && own_switch_at.elapsed() > Duration::from_secs(3) {
-                    detect_sources(&shared, false);
+                // No DDC re-read here: USB/Bluetooth plugging re-enumerates
+                // displays, and monitors report their *selected* input, not
+                // the one shown (ASUS), so a re-read flipped monitors wrongly.
+                let _ = own_switch_at;
+            }
+        }
+        pending_timeout(&shared);
+        if let Some((t, stage, by)) = woke_at {
+            // Only when the Mac woke first (Windows' monitors may have jumped
+            // to it).  The Mac's own monitors follow its dark/light reports;
+            // DDC read-back is useless (ASUS reports the selected input).
+            let _ = stage;
+            if t.elapsed() >= Duration::from_secs(4) {
+                woke_at = None;
+                if by == Computer::Mac {
+                    reassert_sources(&shared, by);
+                    own_switch_at = Instant::now();
                 }
+            }
+        }
+        if let Some(t) = mac_gone_at {
+            let on_mac = shared.world.lock().unwrap().sources.iter().any(|s| *s == Some(Computer::Mac));
+            if shared.connected() || !on_mac || t.elapsed() > Duration::from_secs(120) {
+                mac_gone_at = None;
+            } else if t.elapsed() >= Duration::from_secs(10) {
+                // Short network hiccups reconnect within ~4 s.  Gone longer:
+                // its monitors show Windows by themselves; back to the Mac
+                // once it reports its displays lit again.
+                let _ = gone_poll;
+                mac_gone_at = None;
+                park_mac_monitors(&shared, true);
             }
         }
         if poll > 0 && last_poll.elapsed() >= Duration::from_secs(poll) && own_switch_at.elapsed() > Duration::from_secs(3) {
@@ -128,13 +177,37 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
         let mt = shared.dir.join("mictest.request");
         if mt.exists() {
             let _ = std::fs::remove_file(&mt);
-            crate::audio::MIC_TONE.store((4 * monkvm_core::audio::RATE / monkvm_core::audio::FRAMES as u32) as u32, Ordering::Relaxed);
+            crate::audio::MIC_TONE.store((4 * glide_core::audio::RATE / glide_core::audio::FRAMES as u32) as u32, Ordering::Relaxed);
             let sh = shared.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(1000));
                 sh.send(HostMsg::DiagRequest);
             });
             info!("microphone self-test: tone for 4 s");
+        }
+        // Mac-sleep self-test (support/testing): "Sleep" -> monitors parked on
+        // Windows -> switch the first monitor to the Mac -> it wakes and the
+        // monitor goes back.  Result in powertest.txt.
+        // Update the Mac to the version named in macupdate.request (or ours).
+        let mu = shared.dir.join("macupdate.request");
+        if mu.exists() {
+            let v = std::fs::read_to_string(&mu).unwrap_or_default().trim().to_string();
+            let _ = std::fs::remove_file(&mu);
+            let v = if v.is_empty() { glide_core::VERSION.to_string() } else { v };
+            info!("asking the Mac to install {v}");
+            shared.send(HostMsg::UpdateTo { version: v });
+        }
+        let stp = shared.dir.join("soundtest.request");
+        if stp.exists() {
+            let _ = std::fs::remove_file(&stp);
+            let sh = shared.clone();
+            std::thread::spawn(move || crate::audio::sound_selftest(&sh));
+        }
+        let pt = shared.dir.join("powertest.request");
+        if pt.exists() {
+            let _ = std::fs::remove_file(&pt);
+            let sh = shared.clone();
+            std::thread::spawn(move || power_selftest(&sh));
         }
         let req = shared.dir.join("diag.request");
         if req.exists() {
@@ -224,7 +297,7 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
             push_mac_state(shared);
         }
         AgentMsg::AudioToggle { output } => {
-            use monkvm_core::layout::SourceOp;
+            use glide_core::layout::SourceOp;
             if output {
                 crate::audio::set_route(shared, SourceOp::Toggle, SourceOp::Keep);
             } else {
@@ -232,7 +305,7 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
             }
         }
         AgentMsg::ClipChunk { id, last, data } => {
-            static ASM: Mutex<Option<monkvm_core::clip::Assembler>> = Mutex::new(None);
+            static ASM: Mutex<Option<glide_core::clip::Assembler>> = Mutex::new(None);
             let done = ASM.lock().unwrap().get_or_insert_with(Default::default).push(id, last, &data);
             if let Some(d) = done {
                 if let Some(t) = &d.text {
@@ -272,14 +345,14 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
 
 /// Send an image clipboard to the Mac in paced chunks on a helper thread,
 /// so mouse/keyboard messages are never queued behind a large picture.
-fn send_clip_rich(shared: &Arc<Shared>, d: monkvm_core::clip::ClipData) {
+fn send_clip_rich(shared: &Arc<Shared>, d: glide_core::clip::ClipData) {
     use std::sync::atomic::AtomicU32;
     static NEXT: AtomicU32 = AtomicU32::new(1);
     if !shared.connected() {
         return;
     }
     let size = d.size();
-    let Some(parts) = monkvm_core::clip::split(&d) else {
+    let Some(parts) = glide_core::clip::split(&d) else {
         warn!("clipboard image too large ({size} bytes), not sent");
         return;
     };
@@ -332,7 +405,7 @@ pub fn send_visible(shared: &Arc<Shared>) {
 }
 
 pub fn send_hotkeys(shared: &Arc<Shared>) {
-    use monkvm_core::hotkey::Trigger;
+    use glide_core::hotkey::Trigger;
     let list = shared
         .bindings
         .read()
@@ -405,6 +478,7 @@ pub fn execute(shared: &Arc<Shared>, a: &Action) {
     // 1. Monitors (slow, parallel, off this thread).
     if !changed.is_empty() {
         crate::save_state(shared);
+        let changed = defer_mac_switches(shared, changed);
         switch_monitors(shared, changed);
         crate::arrange::after_switch(shared);
     }
@@ -413,7 +487,9 @@ pub fn execute(shared: &Arc<Shared>, a: &Action) {
     // 3. Keyboard/mouse.
     match (prev, placement.control) {
         (_, Computer::Mac) if !shared.connected() => {
-            shared.set_error(Some("Mac bağlı değil".into()));
+            // Probably asleep: try to wake it (best effort).
+            crate::power::wake_mac(shared);
+            shared.set_error(Some("Mac bağlı değil (uyandırılmaya çalışılıyor)".into()));
             shared.input(InputCmd::GoLocal { point: None });
         }
         (Computer::Win, Computer::Mac) => {
@@ -431,7 +507,7 @@ pub fn execute(shared: &Arc<Shared>, a: &Action) {
             shared.input(InputCmd::GoLocal { point: placement.point.map(|p| (p.1 as i32, p.2 as i32)) });
         }
     }
-    if a.audio_output != monkvm_core::layout::SourceOp::Keep || a.audio_mic != monkvm_core::layout::SourceOp::Keep {
+    if a.audio_output != glide_core::layout::SourceOp::Keep || a.audio_mic != glide_core::layout::SourceOp::Keep {
         crate::audio::set_route(shared, a.audio_output, a.audio_mic);
     }
     info!("action {} dispatched in {} us", a.label, t0.elapsed().as_micros());
@@ -450,7 +526,7 @@ fn switch_monitors(shared: &Arc<Shared>, changed: Vec<(usize, Computer)>) {
             .lock()
             .unwrap()
             .iter()
-            .find(|d| monkvm_core::edid::key_matches(&mon.id, &d.os.key))
+            .find(|d| glide_core::edid::key_matches(&mon.id, &d.os.key))
             .cloned();
         let sh = shared.clone();
         handles.push(std::thread::spawn(move || {
@@ -490,17 +566,343 @@ fn switch_monitors(shared: &Arc<Shared>, changed: Vec<(usize, Computer)>) {
     });
 }
 
+// ------------------------------------------- Mac displays dark / light --
+//
+// A monitor with automatic input selection leaves the Mac's input as soon as
+// the Mac's picture goes away (display sleep, system sleep) and shows
+// Windows; its DDC input value keeps saying "Mac" (ASUS) or nothing (LG), so
+// it cannot be read back.  The Mac reports its displays going dark/light
+// (`mac_displays`): dark -> its monitors count as Windows ("parked", so the
+// cursor can enter them); light again -> parked monitors go back to the Mac.
+
+static MAC_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Monitors (by name) to give back to the Mac when its displays light up.
+static PARKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Switches to the Mac waiting for its displays to wake (asked at).
+static PENDING_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+/// Bumped whenever the person moves monitors or the Mac goes dark: a
+/// switch-back still retrying (switch_back_to_mac) then gives up.
+static SWITCH_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Does anything wait for the Mac's picture (wake it with Windows)?
+pub fn mac_needed(shared: &Arc<Shared>) -> bool {
+    if !PARKED.lock().unwrap().is_empty() || shared.control() == Computer::Mac {
+        return true;
+    }
+    let w = shared.world.lock().unwrap();
+    w.sources.iter().any(|s| *s == Some(Computer::Mac))
+}
+
+/// Mac monitors -> Windows in the model (they show Windows now by
+/// themselves).  `remember`: give them back when the Mac lights up again.
+pub fn park_mac_monitors(shared: &Arc<Shared>, remember: bool) {
+    SWITCH_GEN.fetch_add(1, Ordering::Relaxed);
+    let names: Vec<String> = {
+        let mut w = shared.world.lock().unwrap();
+        let mut v = Vec::new();
+        for i in 0..w.monitors.len() {
+            if w.monitors[i].fixed.is_none() && w.sources[i] == Some(Computer::Mac) {
+                w.sources[i] = Some(Computer::Win);
+                v.push(w.monitors[i].name.clone());
+            }
+        }
+        v
+    };
+    {
+        let mut p = PARKED.lock().unwrap();
+        if remember {
+            for n in &names {
+                if !p.contains(n) {
+                    p.push(n.clone());
+                }
+            }
+        } else {
+            p.clear();
+        }
+    }
+    if names.is_empty() {
+        return;
+    }
+    info!("Mac dark: {:?} now count as Windows{}", names, if remember { " (back to the Mac when it wakes)" } else { "" });
+    crate::save_state(shared);
+    send_visible(shared);
+    if shared.control() == Computer::Mac {
+        shared.input(InputCmd::GoLocal { point: None });
+    }
+    shared.input(InputCmd::Refresh);
+    shared.tray_refresh();
+}
+
+/// The Mac's displays are lit: switch parked / waiting monitors to it.
+fn unpark_mac_monitors(shared: &Arc<Shared>) {
+    let names: Vec<String> = std::mem::take(&mut *PARKED.lock().unwrap());
+    *PENDING_SINCE.lock().unwrap() = None;
+    if names.is_empty() {
+        return;
+    }
+    let list: Vec<usize> = {
+        let w = shared.world.lock().unwrap();
+        names.iter().filter_map(|n| w.monitor_index(n)).collect()
+    };
+    info!("Mac awake: {:?} back to the Mac (switching, model follows once it took)", names);
+    let gen = SWITCH_GEN.load(Ordering::Relaxed);
+    for mi in list {
+        let sh = shared.clone();
+        std::thread::spawn(move || switch_back_to_mac(&sh, mi, gen));
+    }
+}
+
+/// One monitor goes back to the Mac after its displays lit up.  The monitor
+/// may itself be just waking from standby ([power] turned everything off):
+/// then DDC writes fail or are ignored for a second or two, and the winddc
+/// fallback even exits 0 without switching (2026-12-10 22:14:44Z).  The
+/// input can't be read back, so: retry until a write is accepted, then send
+/// the same input once more when the monitor has settled.  The model says
+/// Mac only once a write was accepted (until then the monitor really shows
+/// Windows, and the cursor may use it).
+fn switch_back_to_mac(shared: &Arc<Shared>, mi: usize, gen: u32) {
+    let still_wanted = |sh: &Arc<Shared>| {
+        // The person moved monitors meanwhile, or the Mac left / went dark.
+        SWITCH_GEN.load(Ordering::Relaxed) == gen && sh.connected() && !MAC_DARK.load(Ordering::Relaxed)
+    };
+    let t = Instant::now();
+    let mut took = false;
+    for attempt in 0..10 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(1200));
+        }
+        if !still_wanted(shared) {
+            return;
+        }
+        match switch_one(shared, mi, Computer::Mac) {
+            Ok(m) => {
+                info!("monitor {mi} -> Mac via {m} (attempt {}, {} ms)", attempt + 1, t.elapsed().as_millis());
+                took = true;
+                break;
+            }
+            Err(e) => warn!("monitor {mi} -> Mac attempt {} failed: {e}", attempt + 1),
+        }
+    }
+    if !took {
+        if !still_wanted(shared) {
+            return;
+        }
+        error!("monitor {mi}: could not switch back to the Mac; it stays on Windows");
+        shared.set_error(Some("Monitör Mac'e geri alınamadı".into()));
+        return;
+    }
+    if !still_wanted(shared) {
+        return;
+    }
+    {
+        let mut w = shared.world.lock().unwrap();
+        if let Some(s) = w.sources.get_mut(mi) {
+            *s = Some(Computer::Mac);
+        }
+    }
+    crate::save_state(shared);
+    send_visible(shared);
+    shared.input(InputCmd::Refresh);
+    shared.tray_refresh();
+    // Settled: send the same input once more (a no-op if it already took).
+    std::thread::sleep(Duration::from_millis(2500));
+    if still_wanted(shared) {
+        match switch_one(shared, mi, Computer::Mac) {
+            Ok(_) => info!("monitor {mi} -> Mac confirmed"),
+            Err(e) => warn!("monitor {mi} -> Mac confirm failed: {e}"),
+        }
+    }
+}
+
+/// Switch one monitor now, on this thread (DDC first, then the fallbacks).
+fn switch_one(shared: &Arc<Shared>, mi: usize, to: Computer) -> Result<String, String> {
+    let mon = shared.world.lock().unwrap().monitors.get(mi).cloned().ok_or("no such monitor")?;
+    let mc = shared.cfg.read().unwrap().monitors.iter().find(|m| m.name == mon.name).cloned().ok_or("not configured")?;
+    let d = shared
+        .win_displays
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|d| glide_core::edid::key_matches(&mon.id, &d.os.key))
+        .cloned()
+        .ok_or_else(|| format!("{} not found on Windows", mon.name))?;
+    let methods: Vec<_> = mc.switches.iter().filter(|s| Computer::parse(&s.to) == Some(to)).collect();
+    ddc::switch(&d, &methods)
+}
+
+/// Called by `execute` for monitors the person sends to the Mac: if the
+/// Mac's displays are dark, wake them first and switch once they are lit
+/// (a monitor switched to a dark input jumps straight back).  Returns the
+/// monitors to switch now.
+fn defer_mac_switches(shared: &Arc<Shared>, changed: Vec<(usize, Computer)>) -> Vec<(usize, Computer)> {
+    let names: Vec<String> = {
+        let w = shared.world.lock().unwrap();
+        changed.iter().map(|(i, _)| w.monitors[*i].name.clone()).collect()
+    };
+    SWITCH_GEN.fetch_add(1, Ordering::Relaxed);
+    let mut p = PARKED.lock().unwrap();
+    // A monitor the person moved is no longer waiting for anything...
+    p.retain(|n| !names.contains(n));
+    if !MAC_DARK.load(Ordering::Relaxed) || !shared.connected() {
+        return changed;
+    }
+    // ...unless it goes to the dark Mac: wait for the Mac to light up.
+    let mut now = Vec::new();
+    let mut waiting = false;
+    for (k, (i, to)) in changed.into_iter().enumerate() {
+        if to == Computer::Mac {
+            p.push(names[k].clone());
+            waiting = true;
+        } else {
+            now.push((i, to));
+        }
+    }
+    if waiting {
+        info!("Mac displays dark: waking them, switching {:?} when lit", p);
+        shared.send(HostMsg::Power { on: true, idle_secs: 0 });
+        *PENDING_SINCE.lock().unwrap() = Some(Instant::now());
+    }
+    now
+}
+
+fn power_selftest(shared: &Arc<Shared>) {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let snap = |sh: &Arc<Shared>| {
+        let w = sh.world.lock().unwrap();
+        format!(
+            "sources {:?} dark {} parked {:?} pending {} connected {}",
+            w.monitors.iter().map(|m| m.name.clone()).zip(w.sources.iter().map(|s| s.map(|c| c.name()))).collect::<Vec<_>>(),
+            MAC_DARK.load(Ordering::Relaxed),
+            PARKED.lock().unwrap().clone(),
+            PENDING_SINCE.lock().unwrap().is_some(),
+            sh.connected()
+        )
+    };
+    let wait = |what: &str, secs: u64, f: &dyn Fn() -> bool| -> String {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(secs) {
+            if f() {
+                return format!("{what}: yes after {} ms", t.elapsed().as_millis());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        format!("{what}: NO within {secs} s")
+    };
+    let _ = writeln!(out, "start: {}", snap(shared));
+    let target = {
+        let w = shared.world.lock().unwrap();
+        (0..w.monitors.len()).find(|&i| w.monitors[i].fixed.is_none() && w.sources[i] == Some(Computer::Mac)).or((0..w.monitors.len()).find(|&i| w.monitors[i].fixed.is_none()))
+    };
+    let Some(mi) = target else {
+        let _ = std::fs::write(shared.dir.join("powertest.txt"), "no switchable monitor\n");
+        return;
+    };
+    ui_command(shared, &serde_json::json!({"cmd": "mac_sleep"}), false);
+    let _ = writeln!(out, "sleep sent: {}", snap(shared));
+    let _ = writeln!(out, "{}", wait("Mac reported dark", 15, &|| MAC_DARK.load(Ordering::Relaxed)));
+    let _ = writeln!(out, "after dark: {}", snap(shared));
+    std::thread::sleep(Duration::from_secs(3));
+    ui_command(shared, &serde_json::json!({"cmd": "source", "mon": mi, "to": "mac"}), false);
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = writeln!(out, "switch monitor {mi} to Mac asked: {}", snap(shared));
+    let _ = writeln!(out, "{}", wait("Mac reported awake", 15, &|| !MAC_DARK.load(Ordering::Relaxed)));
+    std::thread::sleep(Duration::from_millis(1500));
+    let _ = writeln!(out, "end: {}", snap(shared));
+    info!("power self-test done");
+    let _ = std::fs::write(shared.dir.join("powertest.txt"), out);
+}
+
+/// Hub tick: a wake that never got reported (older Mac build): switch anyway.
+fn pending_timeout(shared: &Arc<Shared>) {
+    let late = PENDING_SINCE.lock().unwrap().map_or(false, |t| t.elapsed() > Duration::from_secs(6));
+    if late {
+        info!("Mac displays did not report waking: switching anyway");
+        MAC_DARK.store(false, Ordering::Relaxed);
+        unpark_mac_monitors(shared);
+    }
+}
+
+/// After the displays woke (input on `woke_by`): monitors with automatic
+/// input selection may have jumped to `woke_by`, whose picture came back
+/// first.  Switch the ones that should show the other computer back to it.
+/// If the Mac is not connected, its monitors are handed to Windows instead.
+fn reassert_sources(shared: &Arc<Shared>, woke_by: Computer) {
+    let connected = shared.connected();
+    let list: Vec<(usize, Computer)> = {
+        let mut w = shared.world.lock().unwrap();
+        let mut v = Vec::new();
+        for i in 0..w.monitors.len() {
+            if w.monitors[i].fixed.is_some() {
+                continue;
+            }
+            match w.sources[i] {
+                Some(Computer::Mac) if !connected => {
+                    w.sources[i] = Some(Computer::Win);
+                    v.push((i, Computer::Win));
+                }
+                Some(c) if c != woke_by => v.push((i, c)),
+                _ => {}
+            }
+        }
+        v
+    };
+    if list.is_empty() {
+        return;
+    }
+    info!("displays woke: inputs back to {:?}", list);
+    crate::save_state(shared);
+    switch_monitors(shared, list);
+    send_visible(shared);
+    shared.input(InputCmd::Refresh);
+    shared.tray_refresh();
+}
+
+/// A read path from the switch codes when none is configured.
+fn read_from_switches(mc: &glide_core::config::MonitorCfg) -> Option<glide_core::config::ReadCfg> {
+    let pick = |to: &str| mc.switches.iter().find(|s| s.to == to && (s.method == "nvapi" || s.method == "ddc"));
+    let (w, m) = (pick("win")?, pick("mac")?);
+    if w.method != m.method || w.vcp != m.vcp || w.value == m.value {
+        return None;
+    }
+    Some(glide_core::config::ReadCfg { method: w.method.clone(), vcp: w.vcp, source_addr: w.source_addr, win: vec![w.value], mac: vec![m.value] })
+}
+
 /// Read monitor inputs over DDC (where configured) and update the model.
 pub fn detect_sources(shared: &Arc<Shared>, verbose: bool) {
+    detect_sources_ext(shared, verbose, false);
+}
+
+/// `mac_long_gone`: the Mac has been away for a while.  A monitor still
+/// believed to show it is then taken to have switched to Windows by itself
+/// (it has no Mac picture to show): otherwise the cursor could never enter it.
+pub fn detect_sources_ext(shared: &Arc<Shared>, verbose: bool, mac_long_gone: bool) {
     let cfg = shared.cfg.read().unwrap().clone();
     let mut changed = false;
     for mc in &cfg.monitors {
-        let Some(r) = &mc.read else { continue };
-        let disp = shared.win_displays.lock().unwrap().iter().find(|d| monkvm_core::edid::key_matches(&mc.id, &d.os.key)).cloned();
+        // No read configured: try reading back the same NVAPI/DDC code the
+        // switch writes (e.g. VCP 0xF4); unknown answers are ignored.
+        let derived = mc.read.is_none().then(|| read_from_switches(mc)).flatten();
+        let disp = shared.win_displays.lock().unwrap().iter().find(|d| glide_core::edid::key_matches(&mc.id, &d.os.key)).cloned();
         let Some(d) = disp else { continue };
-        let got = ddc::read_source(&d, r);
+        let mut got = mc.read.as_ref().or(derived.as_ref()).and_then(|r| ddc::read_source(&d, r));
         if verbose {
             info!("detect {}: {:?}", mc.name, got);
+        }
+        if got != Some(Computer::Win) && mac_long_gone {
+            // The Mac sends no picture: whatever input the monitor reports
+            // (some keep reporting the Mac's port after switching by
+            // themselves, LG answers nothing), it can only show Windows.
+            let w = shared.world.lock().unwrap();
+            if w.monitor_index(&mc.name).map_or(false, |i| w.sources[i] == Some(Computer::Mac)) {
+                info!("{}: the Mac is gone (input read {:?}) -> Windows", mc.name, got);
+                got = Some(Computer::Win);
+                // Back to the Mac once it is awake again (it reports that).
+                let mut p = PARKED.lock().unwrap();
+                if !p.contains(&mc.name) {
+                    p.push(mc.name.clone());
+                }
+            }
         }
         if let Some(c) = got {
             let mut w = shared.world.lock().unwrap();
@@ -520,14 +922,14 @@ pub fn detect_sources(shared: &Arc<Shared>, verbose: bool) {
         let p = {
             let w = shared.world.lock().unwrap();
             let cur = cursor_monitor(shared, &w);
-            w.place(shared.control(), cur, monkvm_core::layout::ControlSpec::Keep)
+            w.place(shared.control(), cur, glide_core::layout::ControlSpec::Keep)
         };
         let still = {
             let w = shared.world.lock().unwrap();
             (0..w.monitors.len()).any(|i| w.mon_visible_on(shared.control(), i))
         };
         if !still {
-            execute(shared, &Action { label: "auto".into(), sources: vec![], control: monkvm_core::layout::ControlSpec::Dynamic, audio_output: monkvm_core::layout::SourceOp::Keep, audio_mic: monkvm_core::layout::SourceOp::Keep });
+            execute(shared, &Action { label: "auto".into(), sources: vec![], control: glide_core::layout::ControlSpec::Dynamic, audio_output: glide_core::layout::SourceOp::Keep, audio_mic: glide_core::layout::SourceOp::Keep });
         } else if p.point.is_some() && shared.control() == Computer::Win {
             shared.input(InputCmd::GoLocal { point: p.point.map(|p| (p.1 as i32, p.2 as i32)) });
         }
@@ -565,7 +967,7 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
                 "index": i, "name": m.name, "source": w.sources[i].map(cname),
                 "x": m.phys.x, "y": m.phys.y, "w": m.phys.w, "h": m.phys.h,
                 "cursor": cur == Some(i),
-                "primary": monkvm_core::edid::key_matches(&cfg.mac.primary, mac.as_deref().unwrap_or("")) && w.sources[i] == Some(Computer::Mac),
+                "primary": glide_core::edid::key_matches(&cfg.mac.primary, mac.as_deref().unwrap_or("")) && w.sources[i] == Some(Computer::Mac),
                 "win_id": win.clone().unwrap_or_else(|| ids.first().unwrap_or(&"").to_string()),
                 "mac_id": mac.clone().unwrap_or_else(|| ids.get(1).unwrap_or(&"").to_string()),
                 "win_seen": win.is_some(), "mac_seen": mac.is_some(),
@@ -614,15 +1016,20 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
             "win_input": cfg.audio.win_input_device, "win_inputs": crate::audio::inputs_json(),
             "win_output": cfg.audio.win_output_device, "win_outputs": crate::audio::outputs_json(),
             "mic_blocked": crate::autostart::mic_blocked(),
+            "headset": if cfg.audio.headset.is_empty() { "auto".to_string() } else { cfg.audio.headset.clone() },
+            "win_to_mac": crate::audio::WIN_OUT_RUNNING.load(Ordering::Relaxed),
+            "headset_on_mac": crate::audio::WIN_OUT_WANTED.load(Ordering::Relaxed),
+            "vcable": crate::audio::VCABLE_PRESENT.load(Ordering::Relaxed),
+            "mac_mic_live": crate::audio::MAC_MIC_LIVE.load(Ordering::Relaxed),
         },
         "hotkeys": hotkeys,
         "autostart": crate::autostart::enabled(),
-        "version": monkvm_core::VERSION,
+        "version": glide_core::VERSION,
         "update": crate::update::state_json(shared),
         "win_name": std::env::var("COMPUTERNAME").unwrap_or_default(),
         "pairing": pairing,
         "error": shared.last_error.lock().unwrap().clone(),
-        "prefs": monkvm_core::prefs::load(&shared.dir),
+        "prefs": glide_core::prefs::load(&shared.dir),
         "power": { "mode": cfg.power.mode, "minutes": cfg.power.minutes },
         "mac_input": cfg.input.mac_input_to_windows,
         "tray_pinned": crate::autostart::tray_pinned(),
@@ -633,7 +1040,7 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
 static PROBING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Change config.toml from the panel and apply it.
-fn edit_cfg(shared: &Arc<Shared>, f: impl FnOnce(&mut monkvm_core::config::Config) -> Result<(), String>) {
+fn edit_cfg(shared: &Arc<Shared>, f: impl FnOnce(&mut glide_core::config::Config) -> Result<(), String>) {
     {
         let mut cfg = shared.cfg.write().unwrap();
         let mut c = cfg.clone();
@@ -665,7 +1072,7 @@ pub fn push_mac_state(shared: &Arc<Shared>) {
 /// A command from a panel.  `from_mac` = the Mac's panel (local actions such
 /// as quit/open files are handled on the Mac itself).
 pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
-    use monkvm_core::layout::{ControlSpec, SourceOp};
+    use glide_core::layout::{ControlSpec, SourceOp};
     let cmd = v["cmd"].as_str().unwrap_or("");
     let to_op = |s: &str| match s {
         "toggle" => SourceOp::Toggle,
@@ -690,6 +1097,28 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
             let c = if v["to"] == "mac" { ControlSpec::Mac } else { ControlSpec::Win };
             shared.event(Event::Action(action(vec![], c)));
         }
+        "install_vbcable" => {
+            *shared.audio_note.lock().unwrap() = Some("Sanal kablo (VB-CABLE) indiriliyor…".into());
+            let sh = shared.clone();
+            crate::vcable::install(move |err| {
+                *sh.audio_note.lock().unwrap() = Some(match err {
+                    None => "VB-CABLE kurulumu açıldı: \"Install Driver\"a bas, bitince Glide'ı yeniden başlat".into(),
+                    Some(e) => format!("VB-CABLE: {e}"),
+                });
+                sh.tray_refresh();
+            });
+        }
+        "headset" => {
+            let Some(m @ ("auto" | "win" | "mac")) = v["mode"].as_str() else { return };
+            {
+                let mut cfg = shared.cfg.write().unwrap();
+                cfg.audio.headset = m.to_string();
+                if let Err(e) = cfg.save(&shared.cfg_path) {
+                    warn!("saving headset: {e}");
+                }
+            }
+            crate::audio::apply(shared);
+        }
         "audio" => {
             let o = v["output"].as_str().map(to_op).unwrap_or(SourceOp::Keep);
             let m = v["mic"].as_str().map(to_op).unwrap_or(SourceOp::Keep);
@@ -705,7 +1134,7 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
         }
         "hotkey_set" => {
             let (Some(i), Some(keys)) = (v["index"].as_u64(), v["keys"].as_str()) else { return };
-            if let Err(e) = monkvm_core::hotkey::Hotkey::parse(keys) {
+            if let Err(e) = glide_core::hotkey::Hotkey::parse(keys) {
                 shared.set_error(Some(format!("Hotkey: {e}")));
                 return;
             }
@@ -749,7 +1178,7 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
                 .chain((1..=9).map(|n| format!("Ctrl+Alt+{n}")))
                 .find(|k| !used.contains(&k.to_ascii_lowercase()))
                 .ok_or("no free hotkey")?;
-            c.hotkeys.push(monkvm_core::config::HotkeyCfg {
+            c.hotkeys.push(glide_core::config::HotkeyCfg {
                 keys,
                 sources: Default::default(),
                 control: "dynamic".into(),
@@ -848,12 +1277,38 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
                 }
                 Ok(())
             });
+            crate::power::send_keep_awake(shared);
+        }
+        "mac_sleep" => {
+            if shared.connected() {
+                // Displays off, the Mac itself stays awake (connected), so a
+                // hotkey/panel switch to the Mac can light it up again.  Its
+                // monitors fall back to Windows; nothing waits for the Mac.
+                info!("power: Mac displays off (panel)");
+                park_mac_monitors(shared, false);
+                shared.send(HostMsg::Power { on: false, idle_secs: 0 });
+            }
+        }
+        "mac_displays" => {
+            let asleep = v["asleep"].as_bool().unwrap_or(false);
+            MAC_DARK.store(asleep, Ordering::Relaxed);
+            info!("Mac displays {}", if asleep { "asleep" } else { "awake" });
+            if asleep {
+                park_mac_monitors(shared, true);
+            } else {
+                unpark_mac_monitors(shared);
+            }
+        }
+        "mac_wake" => {
+            if !crate::power::wake_mac(shared) {
+                shared.set_error(Some("Mac'in ağ adresi henüz bilinmiyor (bir kez bağlanması gerekiyor)".into()));
+            }
         }
         "pair" => crate::net_host::pairing_answer(shared, v["accept"].as_bool().unwrap_or(false)),
         "detect" => shared.event(Event::DetectSources),
         _ if from_mac => {}
         "ui_pref" => {
-            monkvm_core::prefs::update(&shared.dir, v["lang"].as_str(), v["theme"].as_str());
+            glide_core::prefs::update(&shared.dir, v["lang"].as_str(), v["theme"].as_str());
         }
         // Sound test: only from the Windows panel (local devices).
         "audio_test" => {
@@ -897,7 +1352,7 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
         "open_config" => crate::tray::open_path(&shared.cfg_path.to_string_lossy()),
         "mic_privacy" => crate::tray::open_path("ms-settings:privacy-microphone"),
         "open_logs" => {
-            if let Some(p) = monkvm_core::logger::path() {
+            if let Some(p) = glide_core::logger::path() {
                 crate::tray::open_path(&p.to_string_lossy());
             }
         }
@@ -989,7 +1444,7 @@ fn selftest_cursor(shared: &Arc<Shared>) {
         let park = inj.split("park Some((").nth(1).and_then(|r| r.split("))").next()).map(|p| p.replace(' ', ""));
         let at = cursor.split('(').nth(1).and_then(|r| r.split(')').next()).map(|p| p.replace(' ', ""));
         let good = back
-            && (state.contains("hidden by monkvm true")
+            && (state.contains("hidden by Glide true")
                 || matches!((&park, &at), (Some(p), Some(a)) if {
                     let pv: Vec<f64> = p.split(',').filter_map(|v| v.parse().ok()).collect();
                     let av: Vec<f64> = a.split(',').filter_map(|v| v.parse().ok()).collect();

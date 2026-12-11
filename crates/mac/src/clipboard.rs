@@ -58,7 +58,7 @@ unsafe fn rep_bytes(rep: Id, kind: usize) -> Option<Vec<u8>> {
 /// Image on the pasteboard (plus its text, if any).  Only when the image is
 /// the preferred representation, so copying styled text from an editor that
 /// also offers a picture preview still transfers as text.
-pub fn get_rich() -> Option<monkvm_core::clip::ClipData> {
+pub fn get_rich() -> Option<glide_core::clip::ClipData> {
     unsafe {
         let pool = msg!(Id; msg!(Id; class("NSAutoreleasePool"), "alloc"), "init");
         let r = (|| {
@@ -89,7 +89,7 @@ pub fn get_rich() -> Option<monkvm_core::clip::ClipData> {
                 png = rep_bytes(rep, 4);
             }
             let bmp = rep_bytes(rep, 1);
-            let d = monkvm_core::clip::ClipData { text, png, bmp };
+            let d = glide_core::clip::ClipData { text, png, bmp };
             d.has_image().then_some(d)
         })();
         msg!((); pool, "drain");
@@ -97,7 +97,7 @@ pub fn get_rich() -> Option<monkvm_core::clip::ClipData> {
     }
 }
 
-pub fn set_rich(d: &monkvm_core::clip::ClipData) {
+pub fn set_rich(d: &glide_core::clip::ClipData) {
     unsafe {
         let pool = msg!(Id; msg!(Id; class("NSAutoreleasePool"), "alloc"), "init");
         let p = pb();

@@ -18,9 +18,13 @@ pub const DEFAULT_PORT: u16 = 24812;
 pub const K_MAC_OUT: u8 = 1; // Mac system audio -> Windows headset (stereo)
 pub const K_MIC: u8 = 2; // Windows microphone -> Mac virtual mic (mono)
 pub const K_HELLO: u8 = 3; // Mac -> Windows keepalive (tells Windows our UDP address)
-// K_HELLO body: one sample, 1 = an app on the Mac records from the virtual
+// K_HELLO body: [0] 1 = an app on the Mac records from the virtual
 // microphone (Windows captures only then), 0 = nobody does.  Empty body
-// (agents before 0.1.58) = always wanted.
+// (agents before 0.1.58) = always wanted.  [1] (agents >= 0.1.62) 1 = the
+// headset is on the Mac: send Windows' sound there (K_WIN_OUT).
+pub const K_WIN_OUT: u8 = 4; // Windows system audio -> Mac headset (stereo)
+pub const K_MAC_MIC: u8 = 5; // Mac headset microphone -> Windows virtual mic (mono)
+pub const K_WIN_HELLO: u8 = 6; // Windows -> Mac: body [0] 1 = a Windows app records from the virtual mic
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Routes {

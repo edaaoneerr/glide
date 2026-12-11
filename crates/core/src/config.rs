@@ -1,6 +1,6 @@
 //! Configuration (TOML).  One file per computer:
-//!   Windows: %APPDATA%\monkvm\config.toml
-//!   macOS:   ~/Library/Application Support/monkvm/config.toml
+//!   Windows: %APPDATA%\glide\config.toml
+//!   macOS:   ~/Library/Application Support/glide/config.toml
 //!
 //! The Windows host owns the monitor layout and hotkeys.  The Mac agent only
 //! needs `[network]` and its local `[mac]` options.  Hotkeys configured on the
@@ -84,6 +84,10 @@ pub struct AudioCfg {
     /// Jitter buffer target (ms).  Lower = less delay, more risk of crackles.
     pub buffer_ms: u32,
     pub port: u16,
+    /// Where the headset is: "auto" (a Bluetooth headset on the Mac counts
+    /// as "mac"), "win" (headset on the PC) or "mac" (headset on the Mac:
+    /// Mac sound stays on the Mac, Windows sound is played there too).
+    pub headset: String,
 }
 
 impl Default for AudioCfg {
@@ -96,6 +100,7 @@ impl Default for AudioCfg {
             mac_mic_device: "BlackHole".into(),
             buffer_ms: 30,
             port: crate::audio::DEFAULT_PORT,
+            headset: "auto".into(),
         }
     }
 }
@@ -819,17 +824,17 @@ pub fn config_dir() -> PathBuf {
     #[cfg(windows)]
     {
         let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        base.join("monkvm")
+        base.join("glide")
     }
     #[cfg(target_os = "macos")]
     {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        home.join("Library/Application Support/monkvm")
+        home.join("Library/Application Support/glide")
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        home.join(".config/monkvm")
+        home.join(".config/glide")
     }
 }
 

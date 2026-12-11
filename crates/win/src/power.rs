@@ -9,8 +9,8 @@
 //! relaxed atomic store per forwarded event.
 
 use crate::shared::Shared;
-use monkvm_core::info;
-use monkvm_core::proto::HostMsg;
+use glide_core::info;
+use glide_core::proto::HostMsg;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -38,6 +38,7 @@ pub fn mac_active(shared: &Arc<Shared>) {
         info!("power: Mac used, waking Windows displays");
         wake_windows();
         shared.send(HostMsg::Power { on: true, idle_secs: 0 });
+        shared.event(crate::shared::Event::DisplaysWoke { by: glide_core::layout::Computer::Mac });
     }
 }
 
@@ -127,9 +128,96 @@ pub fn run(shared: Arc<Shared>) {
             }
             shared.send(HostMsg::Power { on: false, idle_secs: secs.min(120) });
         } else if asleep && idle < 3000 {
-            info!("power: input, displays on");
             ASLEEP.store(false, Ordering::Relaxed);
-            shared.send(HostMsg::Power { on: true, idle_secs: 0 });
+            if crate::hub::mac_needed(&shared) {
+                info!("power: input, displays on (Mac too: a monitor shows it)");
+                shared.send(HostMsg::Power { on: true, idle_secs: 0 });
+            } else {
+                info!("power: input, Windows displays on (no monitor needs the Mac)");
+            }
+            shared.event(crate::shared::Event::DisplaysWoke { by: glide_core::layout::Computer::Win });
         }
     }
+}
+
+// ------------------------------------------------- Mac sleep / wake -----
+
+/// Keep the Mac out of idle system sleep while the displays-off-together
+/// feature is on: the Mac's displays still go dark with Windows', and the
+/// Windows mouse wakes them.  A Mac in real sleep drops the connection and
+/// can only be woken over the network (best effort, see `wake_mac`).
+pub fn keep_awake(_shared: &Arc<Shared>) -> bool {
+    // Always while connected: a Mac in real sleep cannot be woken from here
+    // (MacBooks on Wi-Fi ignore Wake-on-LAN); its displays still go dark.
+    true
+}
+
+pub fn send_keep_awake(shared: &Arc<Shared>) {
+    if shared.connected() {
+        shared.send(HostMsg::KeepAwake { on: keep_awake(shared) });
+    }
+}
+
+fn hw_file(shared: &Arc<Shared>) -> std::path::PathBuf {
+    shared.dir.join("mac-hw.txt")
+}
+
+/// Remember the Mac's network hardware address (from the ARP table) for
+/// Wake-on-LAN.  Runs once per connection on its own thread.
+pub fn learn_mac_hw(shared: &Arc<Shared>, peer: &str) {
+    let ip = peer.rsplit_once(':').map(|(h, _)| h).unwrap_or(peer).trim_matches(|c| c == '[' || c == ']').to_string();
+    let sh = shared.clone();
+    std::thread::spawn(move || {
+        use std::os::windows::process::CommandExt;
+        let Ok(o) = std::process::Command::new("arp").args(["-a", &ip]).creation_flags(0x0800_0000).output() else { return };
+        let text = String::from_utf8_lossy(&o.stdout);
+        let hw = text
+            .split_whitespace()
+            .find(|w| w.len() == 17 && w.split(|c| c == '-' || c == ':').count() == 6 && w.split(|c| c == '-' || c == ':').all(|b| b.len() == 2 && u8::from_str_radix(b, 16).is_ok()));
+        if let Some(hw) = hw {
+            let line = format!("{} {}", hw.replace('-', ":").to_lowercase(), ip);
+            if std::fs::read_to_string(hw_file(&sh)).ok().as_deref().map(str::trim) != Some(line.as_str()) {
+                info!("power: Mac network address {line}");
+                let _ = std::fs::write(hw_file(&sh), &line);
+            }
+        }
+    });
+}
+
+/// Send Wake-on-LAN packets to the Mac (best effort: a sleeping MacBook on
+/// Wi-Fi often ignores them; "Wake for network access" must be on).
+pub fn wake_mac(shared: &Arc<Shared>) -> bool {
+    let Ok(s) = std::fs::read_to_string(hw_file(shared)) else {
+        info!("power: Mac network address unknown, cannot wake it");
+        return false;
+    };
+    let mut it = s.split_whitespace();
+    let (Some(hw), ip) = (it.next(), it.next().map(str::to_string)) else { return false };
+    let bytes: Vec<u8> = hw.split(':').filter_map(|b| u8::from_str_radix(b, 16).ok()).collect();
+    if bytes.len() != 6 {
+        return false;
+    }
+    let mut pkt = vec![0xFFu8; 6];
+    for _ in 0..16 {
+        pkt.extend_from_slice(&bytes);
+    }
+    std::thread::spawn(move || {
+        let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") else { return };
+        let _ = sock.set_broadcast(true);
+        let mut targets = vec!["255.255.255.255:9".to_string()];
+        if let Some(ip) = ip {
+            if let Some((a, _)) = ip.rsplit_once('.') {
+                targets.push(format!("{a}.255:9"));
+            }
+            targets.push(format!("{ip}:9"));
+        }
+        for _ in 0..3 {
+            for t in &targets {
+                let _ = sock.send_to(&pkt, t.as_str());
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    });
+    info!("power: Wake-on-LAN sent to the Mac ({hw})");
+    true
 }

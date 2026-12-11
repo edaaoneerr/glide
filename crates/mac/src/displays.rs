@@ -2,8 +2,8 @@
 //! fields Windows reports, so "GSM5CEC" is the LG on both computers).
 
 use crate::ffi::*;
-use monkvm_core::edid;
-use monkvm_core::layout::{OsDisplay, Rect};
+use glide_core::edid;
+use glide_core::layout::{OsDisplay, Rect};
 
 #[derive(Clone, Debug)]
 pub struct MacDisplay {

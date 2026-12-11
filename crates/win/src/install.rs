@@ -1,28 +1,29 @@
-//! monkvm lives in one fixed place: %LOCALAPPDATA%\Programs\monkvm\monkvm.exe
+//! Glide lives in one fixed place: %LOCALAPPDATA%\Programs\glide\glide.exe
 //! (per user, no admin).  Windows remembers the firewall answer for a path,
 //! so keeping the path fixed means the "allow on networks" question is asked
 //! once, not after every update.
 //!
-//! Started from anywhere else (Downloads), monkvm copies itself there, drops
+//! Started from anywhere else (Downloads), Glide copies itself there, drops
 //! the "downloaded from the internet" mark, points "start with Windows" and a
 //! Start menu shortcut at it, starts that copy and exits.  Settings stay in
-//! %APPDATA%\monkvm and are not touched.
+//! %APPDATA%\glide and are not touched.
 
-use monkvm_core::{info, warn};
+
+use glide_core::{info, warn};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const MUTEX: &str = "Local\\monkvm-single-instance";
+const MUTEX: &str = "Local\\glide-single-instance";
 
 pub fn dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("Programs").join("monkvm")
+    base.join("Programs").join("glide")
 }
 
 pub fn exe() -> PathBuf {
-    dir().join("monkvm.exe")
+    dir().join("glide.exe")
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -34,7 +35,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
     n(a) == n(b)
 }
 
-/// Is another monkvm running?
+/// Is another Glide running?
 pub fn other_instance() -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
@@ -49,12 +50,12 @@ pub fn other_instance() -> bool {
     }
 }
 
-/// Ask a running monkvm to quit and wait until it has.
+/// Ask a running Glide to quit and wait until it has.
 pub fn stop_other(timeout: Duration) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
     let t = Instant::now();
     unsafe {
-        let h = FindWindowW(wide("monkvm_tray").as_ptr(), std::ptr::null());
+        let h = FindWindowW(wide("glide_tray").as_ptr(), std::ptr::null());
         if !h.is_null() {
             PostMessageW(h, WM_CLOSE, 0, 0);
         }
@@ -89,21 +90,21 @@ fn installed_version() -> Option<String> {
 }
 
 pub fn write_version() {
-    let _ = std::fs::write(dir().join("version.txt"), monkvm_core::VERSION);
+    let _ = std::fs::write(dir().join("version.txt"), glide_core::VERSION);
 }
 
 /// Called first thing on a normal start.  Returns true if this process
 /// should exit because the installed copy was started instead.
 pub fn ensure_installed() -> bool {
-    if std::env::var_os("MONKVM_PORTABLE").is_some() {
+    if std::env::var_os("GLIDE_PORTABLE").is_some() {
         return false;
     }
     let Ok(me) = std::env::current_exe() else { return false };
     let target = exe();
     if same_path(&me, &target) {
         // Leftover from an update.
-        let _ = std::fs::remove_file(dir().join("monkvm.old.exe"));
-        if installed_version().as_deref() != Some(monkvm_core::VERSION) {
+        let _ = std::fs::remove_file(dir().join("glide.old.exe"));
+        if installed_version().as_deref() != Some(glide_core::VERSION) {
             write_version();
         }
         return false;
@@ -111,7 +112,7 @@ pub fn ensure_installed() -> bool {
     // Never replace a newer installed copy with an older download.
     if target.exists() {
         if let Some(v) = installed_version() {
-            if v == monkvm_core::VERSION || monkvm_core::version_newer(&v, monkvm_core::VERSION) {
+            if v == glide_core::VERSION || glide_core::version_newer(&v, glide_core::VERSION) {
                 info!("install: v{v} already installed, starting it");
                 return launch(&target, &[]);
             }
@@ -130,10 +131,10 @@ fn install_from(me: &Path) -> Result<(), String> {
     let d = dir();
     std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
     if other_instance() && !stop_other(Duration::from_secs(8)) {
-        return Err("the running monkvm did not quit".into());
+        return Err("the running Glide did not quit".into());
     }
     let target = exe();
-    let tmp = d.join("monkvm.new.exe");
+    let tmp = d.join("glide.new.exe");
     std::fs::copy(me, &tmp).map_err(|e| format!("copy: {e}"))?;
     unblock(&tmp);
     // A just-exited exe can stay locked for a moment.
@@ -155,7 +156,7 @@ fn install_from(me: &Path) -> Result<(), String> {
         return Err(format!("replace {}: {last}", target.display()));
     }
     write_version();
-    info!("install: installed v{} to {}", monkvm_core::VERSION, target.display());
+    info!("install: installed v{} to {}", glide_core::VERSION, target.display());
     after_install(&target);
     Ok(())
 }
@@ -168,7 +169,7 @@ fn after_install(target: &Path) {
         }
     }
     if let Some(appdata) = std::env::var_os("APPDATA") {
-        let lnk = PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs\monkvm.lnk");
+        let lnk = PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs\Glide.lnk");
         let ps = format!(
             "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';$s.WorkingDirectory='{}';$s.Save()",
             lnk.display().to_string().replace('\'', "''"),

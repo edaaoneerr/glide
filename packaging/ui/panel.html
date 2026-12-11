@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>monkvm</title>
+<title>Glide</title>
 <style>
 :root {
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
@@ -59,11 +59,9 @@ html.opaque .panel { background: var(--solid); }
 /* header */
 .head { display: flex; align-items: center; gap: 11px; padding: 14px 16px 10px; }
 .logo {
-  width: 38px; height: 38px; border-radius: 10px; flex: none;
-  background: linear-gradient(145deg, #1d1d22, #3a3a44);
-  display: grid; place-items: center; box-shadow: 0 2px 6px rgba(0,0,0,.25);
+  width: 56px; height: 27px; flex: none; object-fit: contain;
+  filter: drop-shadow(0 2px 4px rgba(0,0,0,.25));
 }
-.logo svg { width: 23px; height: 23px; }
 .title { flex: 1; min-width: 0; }
 .title b { font-size: 16px; font-weight: 650; letter-spacing: -.01em; display: block; }
 .title span { color: var(--sub); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
@@ -231,8 +229,8 @@ html:not(.embedded) .sheet { border-radius: 14px; }
 <body>
 <div class="panel">
   <div class="head">
-    <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="8.5" height="6.5" rx="1.3"/><rect x="13" y="4" width="8.5" height="6.5" rx="1.3"/><path d="M6.7 10.5v3.2h10.6v-3.2M12 13.7V17"/><rect x="7" y="17" width="10" height="3.3" rx="1.2"/></svg></div>
-    <div class="title"><b>monkvm</b><span id="sub">…</span></div>
+    <img class="logo" alt="" src="data:image/png;base64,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">
+    <div class="title"><b>Glide</b><span id="sub">…</span></div>
     <div class="pill off" id="pill"><i></i><span id="pilltext">…</span></div>
   </div>
 
@@ -293,6 +291,15 @@ html:not(.embedded) .sheet { border-radius: 14px; }
         <div class="label" data-t="audio"></div>
         <div class="card">
           <div class="row stack">
+            <div class="ico" style="background:#30b0c7"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><path d="M4 14h3v6H5a1 1 0 0 1-1-1zM20 14h-3v6h2a1 1 0 0 0 1-1z"/></svg></div>
+            <div class="grow"><span data-t="hs_where"></span><small id="hssub"></small></div>
+            <div class="seg" id="hswhere"><button data-v="auto" data-t="hs_auto"></button><button data-v="win">Windows</button><button data-v="mac">Mac</button></div>
+          </div>
+          <div class="row" id="hsmicrow" hidden>
+            <div class="grow"><span data-t="hs_mic"></span><small id="hsmicsub"></small></div>
+            <button class="btn small primary" id="vcbtn" data-t="install"></button>
+          </div>
+          <div class="row stack" id="aoutrow">
             <div class="ico" style="background:#ff375f"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg></div>
             <div class="grow"><span data-t="headset"></span><small id="outsub"></small></div>
             <div class="seg" id="aout"><button data-v="win">Windows</button><button data-v="maconly">Mac</button><button data-v="mac" data-t="both"></button></div>
@@ -436,6 +443,10 @@ html:not(.embedded) .sheet { border-radius: 14px; }
             <select id="powersel"></select>
           </div>
         </div>
+        <div class="row" id="macsleeprow">
+          <div class="grow"><span data-t="macsleep"></span><small id="macsleepsub"></small></div>
+          <button class="btn small" id="macsleepbtn"></button>
+        </div>
       </div>
 
       <div class="label" data-t="updates"></div>
@@ -491,7 +502,7 @@ html:not(.embedded) .sheet { border-radius: 14px; }
           <button class="btn" data-cmd="diag" data-t="diag"></button>
         </div>
       </div>
-      <div class="hint" style="text-align:center;margin-top:14px">monkvm · MIT · github.com/edaaoneerr/monkvm</div>
+      <div class="hint" style="text-align:center;margin-top:14px">Glide · MIT · github.com/edaaoneerr/glide</div>
     </section>
   </div>
 
@@ -515,7 +526,7 @@ const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 const send = (o) => {
   const s = JSON.stringify(o);
   if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(s);
-  else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.monkvm) window.webkit.messageHandlers.monkvm.postMessage(s);
+  else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.glide) window.webkit.messageHandlers.glide.postMessage(s);
   else console.log("send", s);
 };
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -534,6 +545,11 @@ const STR = {
     cursor_here: "Cursor is here", click_to_switch: "Click a monitor to switch its input.",
     kbm_now: "Keyboard and mouse", kbm_sub: "Crossing at a screen edge always works",
     audio: "Sound", headset: "Headset sound", both: "Both",
+    hs_mic: "Headset microphone on Windows", hs_mic_need: "Needs the free VB-CABLE virtual cable (Windows asks for admin once)",
+    hs_mic_ok: "In Windows apps pick \"CABLE Output\" as the microphone", hs_mic_live: "Windows app is using the headset microphone",
+    hs_where: "Headset", hs_auto: "Auto",
+    hs_auto_sub: "Auto: a Bluetooth headset on the Mac counts as on the Mac", hs_win_sub: "Headset on the PC: Mac sound can be sent to it",
+    hs_mac_sub: "Headset on the Mac: Mac sound stays there, Windows sound plays there too", hs_live: "Windows sound is playing in the Mac headset", hs_now_mac: "On the Mac: both computers' sound plays in it; its microphone works on the Mac (and in Windows apps once VB-CABLE is installed).", hs_now_win: "On Windows: both computers' sound plays in it; its microphone also works on the Mac as \"Glide Mikrofon\".",
     out_both: "Windows and Mac together", out_maconly: "Only Mac (Windows apps muted)", out_win: "Only Windows",
     mic: "Microphone", mic_mac: "Works on Windows and on the Mac at the same time. Mac apps see it under the Windows microphone's name.", mic_win: "Only on Windows",
     mic_missing: "Virtual microphone not installed", mic_missing_sub: "Lets Mac apps use the Windows microphone. macOS asks for your password once.", install: "Install",
@@ -553,7 +569,7 @@ const STR = {
     to_win: "→ Windows", to_mac: "→ Mac", toggle_s: "switch", kbm_to: "keyboard/mouse", nothing: "does nothing yet",
     invalid: "invalid — check config.toml",
     appearance: "Appearance", language: "Language", theme: "Theme", auto: "Auto", system: "System", light: "Light", dark: "Dark",
-    general: "General", autostart: "Start at login", autostart_sub: "monkvm starts by itself when you sign in",
+    general: "General", autostart: "Start at login", autostart_sub: "Glide starts by itself when you sign in",
     pairing: "Pairing", pair_key: "Pairing key", pair_key_sub: "For connecting a Mac by address", copy: "Copy", copied: "Copied",
     tools: "Tools", redetect: "Detect monitors again", redetect_sub: "Rebuilds monitors and hotkeys from what Windows sees. The old file is kept as config.toml.bak.",
     redetect_btn: "Detect", confirm: "Sure?", detect: "Read current inputs", detect_sub: "Updates which computer each monitor shows",
@@ -562,22 +578,23 @@ const STR = {
     main: "main", unknown: "?",
     l_show: "{m} monitor → {c}", l_toggle: "{m} monitor → the other computer (Windows ⇄ Mac)", l_kbm: "Keyboard and mouse go to {c}",
     l_dyn: "Keyboard and mouse follow the monitor under the cursor", l_audio: "Headset sound: {c}", l_audio_t: "Headset sound switches",
-    pin: "Always show on the taskbar", pin_sub: "The monkvm icon stays next to the clock instead of under the ^ arrow",
+    pin: "Always show on the taskbar", pin_sub: "The Glide icon stays next to the clock instead of under the ^ arrow",
     macin: "Mac's own mouse and keyboard cross to Windows", macin_sub: "Push the Mac's trackpad, mouse or keyboard cursor past the edge toward a monitor that shows Windows and they drive Windows. Touching the Windows mouse or coming back ends it.",
     power: "Turn monitors off together", power_sub: "When you are away, both computers turn their displays off, so a monitor wired to both really goes dark (good for OLED). Any input wakes both.",
+    macsleep: "Mac sleep", macsleep_awake: "While connected the Mac never goes into real sleep: \"Sleep\" turns its screens off, and they come back when you switch a monitor to the Mac (or move the mouse while a monitor shows the Mac).", macsleep_asleep: "The Mac is not connected (asleep?). Waking it over the network works only if \"Wake for network access\" is on, and often not over Wi-Fi.", macsleep_btn: "Sleep", macwake_btn: "Try to wake",
     power_off: "Off", power_win: "Windows timer", power_custom: "Custom", power_after: "After this long without input on either computer", min: "min",
     test_t: "Sound test", test_sub_win: "Devices, live microphone level, hear yourself, test sound", test_sub_mac: "Mac devices, live microphone level, hear yourself, test sound", test_start: "Open",
     t_output: "Output", t_input: "Input", t_name: "Name", t_type: "Type", t_level: "Input level", t_recv: "From Windows", t_send: "Sent to the Mac",
     t_hear: "Hear myself", t_hear_sub: "Plays this microphone on the output selected under Output (use headphones)",
     t_apps: "Reaching Mac apps", apps_nodrv: "The virtual microphone is not running: install or update it above.", apps_idle: "Shows a level while an app (or this test with the Windows microphone selected) records from it.",
-    t_rec: "Record and play back", t_rec_sub: "3 seconds from the selected input (pick \"monkvm Mikrofon\" to test the whole way from Windows)", t_rec_btn: "Record 3 s", t_recording: "Recording…", t_playing: "Playing…",
+    t_rec: "Record and play back", t_rec_sub: "3 seconds from the selected input (pick \"Glide Mikrofon\" to test the whole way from Windows)", t_rec_btn: "Record 3 s", t_recording: "Recording…", t_playing: "Playing…",
     t_tone: "Play a test sound", t_tone_sub_win: "On the selected device (your headset)", t_tone_sub_mac: "On the selected Mac output; reaches the headset when the Mac's sound goes there", t_play: "Play", t_close: "Close test",
     t_default: "Default", k_builtin: "Built-in", k_virtual: "Virtual", k_usb: "USB", k_bluetooth: "Bluetooth", k_continuity: "Continuity", k_airplay: "AirPlay", k_display: "Display", k_other: "",
-    send_off: "The microphone is not set to the Mac (Sound → Microphone → Mac).", send_nomac: "No audio connection from the Mac yet: Windows Firewall may block monkvm (UDP 24812). Allow monkvm on private networks.", send_ok: "{n} packets sent to the Mac.",
+    send_off: "The microphone is not set to the Mac (Sound → Microphone → Mac).", send_nomac: "No audio connection from the Mac yet: Windows Firewall may block Glide (UDP 24812). Allow Glide on private networks.", send_ok: "{n} packets sent to the Mac.",
     mi_sub: "Lets Mac apps use the Windows microphone. Needs your Mac password once.", mi_pass: "Mac password", mi_s0: "Starting…", mi_s1: "Checking the password…", mi_s2: "Copying the driver…", mi_s3: "Restarting the Mac's sound (a second of silence)…", mi_s4: "Waiting for the microphone to appear…", mi_fail: "Could not install", mi_done: "Virtual microphone ready ✓", mi_done_sub: "Mac apps can now pick the Windows microphone. Try it under Sound test.",
     no_sig: "no signal", drv_old: "A newer virtual microphone is available", drv_old_sub: "Needed for your voice to reach Mac apps. macOS asks for your password once.", update_btn: "Update",
     win_mic: "Microphone on Windows", default_dev: "Windows default", mic_signal: "Signal reaching the Mac", no_signal: "none — check the microphone on Windows", silent: "arrives — quiet right now (talk to see it move)",
-    mic_blocked: "Windows blocks the microphone for apps", mic_blocked_sub: "Turn on \"Let desktop apps access your microphone\" in Windows Settings, or monkvm only sends silence.", mic_blocked_btn: "Open settings",
+    mic_blocked: "Windows blocks the microphone for apps", mic_blocked_sub: "Turn on \"Let desktop apps access your microphone\" in Windows Settings, or Glide only sends silence.", mic_blocked_btn: "Open settings",
     updates: "Updates", check_now: "Check", channel: "Channel", channel_sub: "Beta also offers test builds of new changes",
     stable: "Stable", beta: "Beta", other_version: "Install another version", other_version_sub: "Go back to an earlier build at any time. Your settings stay (a copy is saved in backups/).",
     up_to_date: "Up to date", version_l: "Version", test_build: "test build",
@@ -594,6 +611,11 @@ const STR = {
     cursor_here: "İmleç burada", click_to_switch: "Girişini değiştirmek için monitöre tıkla.",
     kbm_now: "Klavye ve fare", kbm_sub: "Ekran kenarından geçiş her zaman çalışır",
     audio: "Ses", headset: "Kulaklık sesi", both: "İkisi de",
+    hs_mic: "Kulaklık mikrofonu Windows'ta", hs_mic_need: "Ücretsiz VB-CABLE sanal kablosu gerekli (Windows bir kez yönetici izni sorar)",
+    hs_mic_ok: "Windows uygulamalarında mikrofon olarak \"CABLE Output\"u seç", hs_mic_live: "Bir Windows uygulaması kulaklık mikrofonunu kullanıyor",
+    hs_where: "Kulaklık", hs_auto: "Otomatik",
+    hs_auto_sub: "Otomatik: Mac'e bağlı Bluetooth kulaklık varsa Mac'te sayılır", hs_win_sub: "Kulaklık PC'de: Mac sesi ona gönderilebilir",
+    hs_mac_sub: "Kulaklık Mac'te: Mac sesi orada kalır, Windows sesi de orada çalar", hs_live: "Windows sesi Mac'teki kulaklıkta çalıyor", hs_now_mac: "Mac'te: iki bilgisayarın sesi de onda çalar; mikrofonu Mac'te çalışır (VB-CABLE kuruluysa Windows uygulamalarında da).", hs_now_win: "Windows'ta: iki bilgisayarın sesi de onda çalar; mikrofonu Mac'te de \"Glide Mikrofon\" adıyla çalışır.",
     out_both: "Windows ve Mac sesi birlikte", out_maconly: "Sadece Mac sesi (Windows sesleri kısılır)", out_win: "Sadece Windows sesi",
     mic: "Mikrofon", mic_mac: "Windows'ta ve Mac'te aynı anda çalışır. Mac uygulamaları onu Windows'taki mikrofonun adıyla görür.", mic_win: "Sadece Windows'ta",
     mic_missing: "Sanal mikrofon kurulu değil", mic_missing_sub: "Mac uygulamalarının Windows mikrofonunu kullanabilmesi için. Mac şifren bir kez sorulur.", install: "Kur",
@@ -613,7 +635,7 @@ const STR = {
     to_win: "→ Windows", to_mac: "→ Mac", toggle_s: "değiştir", kbm_to: "klavye/fare", nothing: "henüz bir şey yapmıyor",
     invalid: "geçersiz — config.toml'u kontrol et",
     appearance: "Görünüm", language: "Dil", theme: "Tema", auto: "Otomatik", system: "Sistem", light: "Açık", dark: "Koyu",
-    general: "Genel", autostart: "Bilgisayar açılınca başlat", autostart_sub: "Oturum açınca monkvm kendiliğinden çalışır",
+    general: "Genel", autostart: "Bilgisayar açılınca başlat", autostart_sub: "Oturum açınca Glide kendiliğinden çalışır",
     pairing: "Eşleştirme", pair_key: "Eşleştirme anahtarı", pair_key_sub: "Mac'i adresle bağlamak için", copy: "Kopyala", copied: "Kopyalandı",
     tools: "Araçlar", redetect: "Monitörleri yeniden algıla", redetect_sub: "Monitörleri ve kısayolları Windows'un gördüğüne göre yeniden kurar. Eski dosya config.toml.bak olarak saklanır.",
     redetect_btn: "Algıla", confirm: "Emin misin?", detect: "Girişleri şimdi oku", detect_sub: "Her monitörün hangi bilgisayarı gösterdiğini günceller",
@@ -622,22 +644,23 @@ const STR = {
     main: "ana", unknown: "?",
     l_show: "{m} monitörü → {c}", l_toggle: "{m} monitörü → öbür bilgisayara geçer (Windows ⇄ Mac)", l_kbm: "Klavye ve fare → {c}",
     l_dyn: "Klavye ve fare, imlecin olduğu monitörü takip eder", l_audio: "Kulaklık sesi: {c}", l_audio_t: "Kulaklık sesi değişir",
-    pin: "Görev çubuğunda hep göster", pin_sub: "monkvm simgesi ^ okunun altına gizlenmez, saatin yanında durur",
+    pin: "Görev çubuğunda hep göster", pin_sub: "Glide simgesi ^ okunun altına gizlenmez, saatin yanında durur",
     macin: "Mac'in kendi faresi ve klavyesi Windows'a geçsin", macin_sub: "Mac'in trackpad'i, faresi ya da klavyesi, imleci Windows'u gösteren monitöre doğru kenardan itince Windows'u kullanır. Windows faresine dokununca ya da geri dönünce biter.",
     power: "Monitörleri birlikte kapat", power_sub: "Uzaktayken iki bilgisayar da ekranlarını kapatır; iki bilgisayara bağlı monitör de gerçekten kararır (OLED için iyi). Herhangi bir girdi ikisini de uyandırır.",
+    macsleep: "Mac'in uykusu", macsleep_awake: "Bağlıyken Mac gerçek uykuya girmez: \"Uyut\" ekranlarını kapatır; bir monitörü Mac'e geçirince (ya da Mac'te bir monitör varken fareyi oynatınca) yeniden açılır.", macsleep_asleep: "Mac bağlı değil (uyuyor olabilir). Ağdan uyandırma yalnızca Mac'te \"Ağ erişimi için uyandır\" açıksa çalışır, Wi-Fi'da çoğu zaman çalışmaz.", macsleep_btn: "Uyut", macwake_btn: "Uyandırmayı dene",
     power_off: "Kapalı", power_win: "Windows süresi", power_custom: "Özel", power_after: "İki bilgisayarda da bu kadar süre girdi olmazsa", min: "dk",
     test_t: "Ses testi", test_sub_win: "Cihazlar, canlı mikrofon seviyesi, kendini dinle, test sesi", test_sub_mac: "Mac cihazları, canlı mikrofon seviyesi, kendini dinle, test sesi", test_start: "Aç",
     t_output: "Çıkış", t_input: "Giriş", t_name: "Ad", t_type: "Tür", t_level: "Giriş seviyesi", t_recv: "Windows'tan gelen", t_send: "Mac'e giden",
     t_hear: "Kendi sesimi dinle", t_hear_sub: "Bu mikrofonu Çıkış'ta seçili cihazda çalar (kulaklıkla dene)",
     t_apps: "Mac uygulamalarına giden", apps_nodrv: "Sanal mikrofon çalışmıyor: yukarıdan kur ya da güncelle.", apps_idle: "Bir uygulama (ya da Giriş'te Windows mikrofonu seçiliyken bu test) ondan kayıt yaparken seviye gösterir.",
-    t_rec: "Kaydet ve dinlet", t_rec_sub: "Seçili girişten 3 saniye (Windows'tan Mac'e tüm yolu denemek için \"monkvm Mikrofon\"u seç)", t_rec_btn: "3 sn kaydet", t_recording: "Kaydediliyor…", t_playing: "Çalınıyor…",
+    t_rec: "Kaydet ve dinlet", t_rec_sub: "Seçili girişten 3 saniye (Windows'tan Mac'e tüm yolu denemek için \"Glide Mikrofon\"u seç)", t_rec_btn: "3 sn kaydet", t_recording: "Kaydediliyor…", t_playing: "Çalınıyor…",
     t_tone: "Test sesi çal", t_tone_sub_win: "Seçili cihazda (kulaklığın)", t_tone_sub_mac: "Seçili Mac çıkışında; Mac sesi kulaklığa gidiyorsa kulaklıkta duyulur", t_play: "Çal", t_close: "Testi kapat",
     t_default: "Varsayılan", k_builtin: "Dahili", k_virtual: "Sanal", k_usb: "USB", k_bluetooth: "Bluetooth", k_continuity: "Süreklilik", k_airplay: "AirPlay", k_display: "Ekran", k_other: "",
-    send_off: "Mikrofon Mac'e yönlendirilmemiş (Ses → Mikrofon → Mac).", send_nomac: "Mac'ten ses bağlantısı gelmiyor: Windows Güvenlik Duvarı monkvm'i engelliyor olabilir (UDP 24812). monkvm'e özel ağlarda izin ver.", send_ok: "Mac'e {n} paket gönderildi.",
+    send_off: "Mikrofon Mac'e yönlendirilmemiş (Ses → Mikrofon → Mac).", send_nomac: "Mac'ten ses bağlantısı gelmiyor: Windows Güvenlik Duvarı Glide'ı engelliyor olabilir (UDP 24812). Glide'a özel ağlarda izin ver.", send_ok: "Mac'e {n} paket gönderildi.",
     mi_sub: "Mac uygulamalarının Windows mikrofonunu kullanabilmesi için. Mac şifren bir kez gerekir.", mi_pass: "Mac şifren", mi_s0: "Başlıyor…", mi_s1: "Şifre doğrulanıyor…", mi_s2: "Sürücü kopyalanıyor…", mi_s3: "Mac'in ses sistemi yeniden başlatılıyor (bir saniyelik sessizlik)…", mi_s4: "Mikrofonun görünmesi bekleniyor…", mi_fail: "Kurulamadı", mi_done: "Sanal mikrofon hazır ✓", mi_done_sub: "Mac uygulamaları artık Windows mikrofonunu seçebilir. Ses testi'nden deneyebilirsin.",
     no_sig: "sinyal yok", drv_old: "Sanal mikrofonun yeni sürümü var", drv_old_sub: "Sesinin Mac uygulamalarına ulaşması için gerekli. Mac şifren bir kez sorulur.", update_btn: "Güncelle",
     win_mic: "Windows'taki mikrofon", default_dev: "Windows varsayılanı", mic_signal: "Mac'e gelen sinyal", no_signal: "yok — Windows'taki mikrofonu kontrol et", silent: "geliyor — şu an sessiz (konuşunca hareket eder)",
-    mic_blocked: "Windows mikrofonu uygulamalara kapatmış", mic_blocked_sub: "Windows Ayarları'nda \"Masaüstü uygulamalarının mikrofonunuza erişmesine izin ver\"i aç, yoksa monkvm Mac'e sadece sessizlik gönderir.", mic_blocked_btn: "Ayarları aç",
+    mic_blocked: "Windows mikrofonu uygulamalara kapatmış", mic_blocked_sub: "Windows Ayarları'nda \"Masaüstü uygulamalarının mikrofonunuza erişmesine izin ver\"i aç, yoksa Glide Mac'e sadece sessizlik gönderir.", mic_blocked_btn: "Ayarları aç",
     updates: "Güncellemeler", check_now: "Denetle", channel: "Kanal", channel_sub: "Beta, yeni değişikliklerin test sürümlerini de getirir",
     stable: "Kararlı", beta: "Beta", other_version: "Başka bir sürüm kur", other_version_sub: "İstediğin an eski bir sürüme dönebilirsin. Ayarların kalır (bir kopyası backups/ klasörüne kaydedilir).",
     up_to_date: "Güncel", version_l: "Sürüm", test_build: "test sürümü",
@@ -717,7 +740,7 @@ function render() {
     : (here === "mac" ? t("searching_windows") : t("waiting_mac"));
   $("pill").classList.toggle("off", !S.connected);
   $("pilltext").textContent = S.connected ? t("connected") : t("not_connected");
-  $("ver").textContent = "monkvm v" + (S.version || "");
+  $("ver").textContent = "Glide v" + (S.version || "");
   for (const b of $$("#tabs button")) b.classList.toggle("on", b.dataset.tab === TAB);
   for (const s of $$("section[data-sec]")) s.hidden = s.dataset.sec !== TAB;
 
@@ -759,12 +782,25 @@ function renderHome(here, mons) {
 
   seg($("control"), S.control, S.connected, (v) => send({ cmd: "control", to: v }));
   const A = S.audio || {};
+  const HS = A.headset || "auto";
+  // No audio settings: everything crosses over by itself.  Only a status.
+  void HS;
+  $("hswhere").hidden = true;
+  $("hssub").textContent = !S.connected ? "" : (A.headset_on_mac || A.win_to_mac) ? t("hs_now_mac") : t("hs_now_win");
+  $("aoutrow").hidden = true;
+  $("amic").closest(".row").hidden = true;
+  $("macinrow").hidden = true;
+  $("macsleeprow").hidden = true;
+  $("hsmicrow").hidden = !(A.headset_on_mac || A.win_to_mac) || !!A.vcable;
+  $("hsmicsub").textContent = !A.vcable ? t("hs_mic_need") : (A.mac_mic_live ? t("hs_mic_live") : t("hs_mic_ok"));
+  $("vcbtn").hidden = !!A.vcable;
+  $("vcbtn").onclick = () => send({ cmd: "install_vbcable" });
   seg($("aout"), A.output, S.connected, (v) => send({ cmd: "audio", output: v }));
   seg($("amic"), A.mic, S.connected, (v) => send({ cmd: "audio", mic: v }));
   $("outsub").textContent = { mac: t("out_both"), maconly: t("out_maconly") }[A.output] || t("out_win");
   $("micsub").textContent = A.mic === "mac" ? t("mic_mac") : t("mic_win");
   const WI = A.win_inputs || {};
-  $("micdev").hidden = A.mic !== "mac" || !S.connected;
+  $("micdev").hidden = true;
   rebuild("micsel", $("micsel"), [WI, A.win_input, LANG], () => {
     const list = WI.list || [];
     const cur = A.win_input || "";
@@ -1068,6 +1104,12 @@ function renderSettings(here) {
     });
     $("powersel").onchange = () => send({ cmd: "power", mode: "custom", minutes: +$("powersel").value });
   }
+  $("macsleeprow").hidden = here !== "win";
+  if (here === "win") {
+    $("macsleepsub").textContent = S.connected ? t("macsleep_awake") : t("macsleep_asleep");
+    $("macsleepbtn").textContent = t(S.connected ? "macsleep_btn" : "macwake_btn");
+    $("macsleepbtn").onclick = () => send({ cmd: S.connected ? "mac_sleep" : "mac_wake" });
+  }
   $("pair_win").hidden = here !== "win";
   $("pair_mac").hidden = here !== "mac";
   $("redetect_row").hidden = here !== "win";
@@ -1240,7 +1282,7 @@ function onLevel(L) {
   $("testerr").textContent = L.error || "";
 }
 
-window.monkvm = { update(s) { S = s; render(); }, level(l) { onLevel(l); } };
+window.glide = { update(s) { S = s; render(); }, level(l) { onLevel(l); } };
 window.addEventListener("resize", () => { for (const k in sigs) delete sigs[k]; render(); });
 applyPrefs();
 send({ cmd: "ready" });

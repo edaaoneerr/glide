@@ -6,7 +6,7 @@
 //! receives from Windows, and the Windows microphone's name, back to the
 //! address the hello came from.  Off the input path: audio only.
 
-use monkvm_core::{info, warn};
+use glide_core::{info, warn};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};

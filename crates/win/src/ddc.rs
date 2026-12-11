@@ -10,8 +10,8 @@
 //! Monitors are always found by EDID id, never by a fixed index.
 
 use crate::displays::WinDisplay;
-use monkvm_core::config::{ReadCfg, SwitchCfg};
-use monkvm_core::{info, warn};
+use glide_core::config::{ReadCfg, SwitchCfg};
+use glide_core::{info, warn};
 use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -99,7 +99,7 @@ static PROBES: std::sync::Mutex<Vec<(String, Probe)>> = std::sync::Mutex::new(Ve
 pub fn probe(d: &WinDisplay) -> Probe {
     let p = Probe {
         current: ddc_get(d, 0x60),
-        inputs: capabilities(d).map(|c| monkvm_core::config::parse_input_caps(&c)).unwrap_or_default(),
+        inputs: capabilities(d).map(|c| glide_core::config::parse_input_caps(&c)).unwrap_or_default(),
     };
     info!("probe {}: input {:?}, inputs {:?}", d.os.key, p.current, p.inputs);
     let mut all = PROBES.lock().unwrap();
@@ -370,8 +370,8 @@ pub fn switch(d: &WinDisplay, methods: &[&SwitchCfg]) -> Result<String, String> 
     Err(errs.join("; "))
 }
 
-pub fn read_source(d: &WinDisplay, r: &ReadCfg) -> Option<monkvm_core::layout::Computer> {
-    use monkvm_core::layout::Computer;
+pub fn read_source(d: &WinDisplay, r: &ReadCfg) -> Option<glide_core::layout::Computer> {
+    use glide_core::layout::Computer;
     let v = match r.method.as_str() {
         "ddc" => ddc_get(d, r.vcp)?,
         "nvapi" => nvapi_get(d, r.vcp, r.source_addr)?,

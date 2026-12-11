@@ -4,11 +4,11 @@ use crate::clipboard;
 use crate::displays;
 use crate::ffi::*;
 use crate::inject::Injector;
-use monkvm_core::config::Config;
-use monkvm_core::layout::Rect;
-use monkvm_core::net::{self, Writer};
-use monkvm_core::proto::{self, AgentMsg, HostMsg};
-use monkvm_core::{info, warn};
+use glide_core::config::Config;
+use glide_core::layout::Rect;
+use glide_core::net::{self, Writer};
+use glide_core::proto::{self, AgentMsg, HostMsg};
+use glide_core::{info, warn};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,7 +22,7 @@ pub struct Status {
     pub hotkeys: Vec<(String, u8, u16)>,
     pub error: Option<String>,
     pub host_status: String,
-    pub audio: monkvm_core::audio::Routes,
+    pub audio: glide_core::audio::Routes,
 }
 
 pub struct Agent {
@@ -183,6 +183,7 @@ pub fn set_network(host: String, key: String) {
 
 pub fn run() {
     crate::micbridge::start();
+    crate::power::watch_displays();
     let a = get();
     unsafe {
         pthread_set_qos_class_self_np(0x21, 0); // QOS_CLASS_USER_INTERACTIVE
@@ -222,10 +223,20 @@ pub fn run() {
         // Safety: whatever happened, nothing stays pressed on the Mac and
         // its own mouse/keyboard work locally again.
         crate::reverse::stop();
+        crate::power::keep_awake(false);
         {
             let mut inj = a.inj.lock().unwrap();
             inj.release_all();
             inj.active = false;
+        }
+        // Windows is gone (asleep, off, restarting): the monitors that showed
+        // it may switch to the Mac on their own, so stop keeping the Mac's own
+        // cursor off them.  Windows sends the real picture again on reconnect.
+        let was_limited = !a.inj.lock().unwrap().visible.is_empty();
+        if was_limited {
+            a.inj.lock().unwrap().visible.clear();
+            update_confine();
+            info!("Windows gone: all displays usable on the Mac");
         }
         *a.writer.lock().unwrap() = None;
         std::thread::sleep(backoff);
@@ -245,13 +256,14 @@ fn session(host: &str, key: &[u8; 32], hb: u64) -> Result<(), String> {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_else(|| "Mac".into());
     writer
-        .send_msg(&AgentMsg::Hello { version: monkvm_core::PROTOCOL_VERSION, name })
+        .send_msg(&AgentMsg::Hello { version: glide_core::PROTOCOL_VERSION, name })
         .map_err(|e| e.to_string())?;
     let ds = a.inj.lock().unwrap().displays.clone();
     writer.send_msg(&AgentMsg::Displays { displays: ds }).map_err(|e| e.to_string())?;
     if !crate::ui::accessibility_ok(false) {
         let _ = writer.send_msg(&AgentMsg::PermissionMissing { what: "Erişilebilirlik (Accessibility)".into() });
     }
+    crate::power::reset_report();
     *a.writer.lock().unwrap() = Some(writer);
     crate::audio::set_host_ip(Some(addr.ip()));
     info!("connected to {host}");
@@ -274,11 +286,11 @@ fn session(host: &str, key: &[u8; 32], hb: u64) -> Result<(), String> {
 }
 
 /// Image clipboard to Windows in paced chunks (never stalls input traffic).
-fn send_clip_rich(d: monkvm_core::clip::ClipData) {
+fn send_clip_rich(d: glide_core::clip::ClipData) {
     use std::sync::atomic::AtomicU32;
     static NEXT: AtomicU32 = AtomicU32::new(1);
     let size = d.size();
-    let Some(parts) = monkvm_core::clip::split(&d) else {
+    let Some(parts) = glide_core::clip::split(&d) else {
         warn!("clipboard image too large ({size} bytes), not sent");
         return;
     };
@@ -341,7 +353,7 @@ fn handle(m: HostMsg) {
             std::thread::spawn(move || crate::audio::apply(routes, &key, port, buffer_ms, &mic_device));
         }
         HostMsg::ClipChunk { id, last, data } => {
-            static ASM: Mutex<Option<monkvm_core::clip::Assembler>> = Mutex::new(None);
+            static ASM: Mutex<Option<glide_core::clip::Assembler>> = Mutex::new(None);
             let done = ASM.lock().unwrap().get_or_insert_with(Default::default).push(id, last, &data);
             if let Some(d) = done {
                 clipboard::set_rich(&d);
@@ -369,7 +381,16 @@ fn handle(m: HostMsg) {
             std::thread::spawn(|| send(AgentMsg::Diag { text: crate::diag() }));
         }
         HostMsg::Power { on, idle_secs } => crate::power::handle(on, idle_secs),
+        HostMsg::KeepAwake { on } => crate::power::keep_awake(on),
+        HostMsg::SleepNow => crate::power::sleep_now(),
+        HostMsg::UpdateTo { version } => {
+            info!("update to {version} asked by Windows");
+            crate::update::install(Some(version));
+        }
         HostMsg::MicName { name } => crate::micbridge::set_name(&name),
+        HostMsg::Headset { mode } => {
+            std::thread::spawn(move || crate::audio::set_headset_mode(mode));
+        }
         HostMsg::Remote { on } => {
             if on {
                 crate::reverse::start();

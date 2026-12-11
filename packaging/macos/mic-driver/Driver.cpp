@@ -1,6 +1,6 @@
-// monkvm virtual microphone for macOS (AudioServerPlugIn).
+// Glide virtual microphone for macOS (AudioServerPlugIn).
 //
-// The monkvm agent receives the Windows headset microphone over the
+// The Glide agent receives the Windows headset microphone over the
 // network, decrypts it and hands raw PCM (48 kHz, mono, signed 16-bit,
 // little endian) to this driver, which plays it as microphone input.
 //
@@ -49,7 +49,7 @@ constexpr UInt32 SampleRate = 48000;
 constexpr UInt32 ChannelCount = 1;
 constexpr size_t TargetFrames = SampleRate * 30 / 1000; // start after 30 ms
 constexpr size_t MaxFrames = SampleRate * 200 / 1000;   // drop above 200 ms
-constexpr const char* DefaultName = "monkvm Mikrofon";
+constexpr const char* DefaultName = "Glide Mikrofon";
 
 class MicDevice : public aspl::Device
 {
@@ -300,9 +300,9 @@ std::shared_ptr<aspl::Driver> CreateDriver()
 
     aspl::DeviceParameters params;
     params.Name = DefaultName;
-    params.Manufacturer = "monkvm";
-    params.DeviceUID = "com.monkvm.mic.device";
-    params.ModelUID = "com.monkvm.mic.model";
+    params.Manufacturer = "Glide";
+    params.DeviceUID = "com.glide.mic.device";
+    params.ModelUID = "com.glide.mic.model";
     params.SampleRate = SampleRate;
     params.ChannelCount = ChannelCount;
 
@@ -324,7 +324,7 @@ std::shared_ptr<aspl::Driver> CreateDriver()
 
 } // namespace
 
-extern "C" void* MonkvmMicEntryPoint(CFAllocatorRef, CFUUIDRef typeUUID)
+extern "C" void* GlideMicEntryPoint(CFAllocatorRef, CFUUIDRef typeUUID)
 {
     if (!CFEqual(typeUUID, kAudioServerPlugInTypeUUID)) {
         return nullptr;

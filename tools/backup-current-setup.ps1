@@ -2,10 +2,10 @@
 # Mevcut çalışan düzenin yedeği (hiçbir şeyi silmez, değiştirmez).
 # Usage / Kullanım: powershell -ExecutionPolicy Bypass -File tools\backup-current-setup.ps1
 $ts = Get-Date -Format "yyyyMMdd-HHmmss"
-$dst = Join-Path $env:USERPROFILE "monkvm-backup-$ts"
+$dst = Join-Path $env:USERPROFILE "glide-backup-$ts"
 New-Item -ItemType Directory -Force -Path $dst | Out-Null
 $paths = @(
-  "$env:APPDATA\monkvm", "$env:LOCALAPPDATA\Programs\monkvm",
+  "$env:APPDATA\glide", "$env:LOCALAPPDATA\Programs\glide",
   "$env:APPDATA\Deskflow", "$env:LOCALAPPDATA\Deskflow", "$env:ProgramData\Deskflow",
   "$env:APPDATA\Synergy", "$env:APPDATA\Barrier",
   "C:\ControlMyMonitor",

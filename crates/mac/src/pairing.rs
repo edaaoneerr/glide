@@ -4,9 +4,9 @@
 //! encrypted channel and is saved; no copying keys by hand.
 
 use crate::agent;
-use monkvm_core::net;
-use monkvm_core::proto::{self, PairMsg};
-use monkvm_core::{info, warn};
+use glide_core::net;
+use glide_core::proto::{self, PairMsg};
+use glide_core::{info, warn};
 use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -78,7 +78,7 @@ pub fn discover() {
                 }
                 let rest = String::from_utf8_lossy(&m[net::DISCOVER_REPLY.len()..]).trim().to_string();
                 let mut it = rest.splitn(2, ' ');
-                let port = it.next().and_then(|p| p.parse().ok()).unwrap_or(monkvm_core::DEFAULT_PORT);
+                let port = it.next().and_then(|p| p.parse().ok()).unwrap_or(glide_core::DEFAULT_PORT);
                 let name = it.next().unwrap_or("Windows").to_string();
                 let ip = from.ip().to_string();
                 if !out.iter().any(|f| f.ip == ip) {
@@ -146,7 +146,7 @@ fn pair(ip: &str, port: u16) -> Result<bool, String> {
     let b = r.recv(Some(Duration::from_secs(130))).map_err(|_| "Windows yanıt vermedi".to_string())?;
     match proto::decode::<PairMsg>(&b)? {
         PairMsg::Accepted { key, port: p, host_name } => {
-            let host = format!("{ip}:{}", if p != 0 { p } else if port != 0 { port } else { monkvm_core::DEFAULT_PORT });
+            let host = format!("{ip}:{}", if p != 0 { p } else if port != 0 { port } else { glide_core::DEFAULT_PORT });
             info!("paired with {host_name} at {host}");
             agent::set_network(host, key);
             Ok(true)

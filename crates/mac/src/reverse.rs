@@ -13,10 +13,10 @@
 
 use crate::agent;
 use crate::ffi::*;
-use monkvm_core::keymap::{self, *};
-use monkvm_core::layout::{Dir, Rect};
-use monkvm_core::proto::AgentMsg;
-use monkvm_core::{info, warn};
+use glide_core::keymap::{self, *};
+use glide_core::layout::{Dir, Rect};
+use glide_core::proto::AgentMsg;
+use glide_core::{info, warn};
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::ptr::null_mut;
@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// kCGEventSourceUserData stamped on every event monkvm posts.
+/// kCGEventSourceUserData stamped on every event Glide posts.
 pub const MAGIC: i64 = 0x4D4B_564D;
 
 static ON: AtomicBool = AtomicBool::new(false);

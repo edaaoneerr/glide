@@ -51,6 +51,19 @@ pub enum HostMsg {
     /// Name of the Windows microphone sent to the Mac; the Mac's virtual
     /// microphone shows this name.  (>= 0.1.52)
     MicName { name: String },
+    /// Where the headset is: "auto" (the Mac decides: a Bluetooth output on
+    /// the Mac = headset on the Mac), "win" or "mac".  Only sent when not
+    /// "auto".  (>= 0.1.62)
+    Headset { mode: String },
+    /// Keep the Mac from idle *system* sleep while connected (its displays
+    /// still turn off together with Windows' when `[power]` is on), so the
+    /// Windows mouse can always wake it.  (>= 0.1.71)
+    KeepAwake { on: bool },
+    /// Put the Mac to sleep now (panel button on Windows).  (>= 0.1.71)
+    SleepNow,
+    /// Install this Glide version on the Mac (same as its panel's update
+    /// button), so both sides can be updated from Windows.  (>= 0.1.75)
+    UpdateTo { version: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

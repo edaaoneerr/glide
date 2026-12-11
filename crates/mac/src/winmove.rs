@@ -1,14 +1,14 @@
 //! Mac side of "keep the desktop usable when a monitor shows Windows":
 //! the main display follows the monitors the Mac can see, and app windows
 //! on a display that shows Windows move to a visible one (and back later).
-//! Uses the Accessibility API, which monkvm already has permission for.
+//! Uses the Accessibility API, which Glide already has permission for.
 
 use crate::agent;
 use crate::displays;
 use crate::ffi::*;
-use monkvm_core::edid::key_matches;
-use monkvm_core::layout::{OsDisplay, Rect};
-use monkvm_core::info;
+use glide_core::edid::key_matches;
+use glide_core::layout::{OsDisplay, Rect};
+use glide_core::info;
 use std::ffi::c_void;
 use std::sync::Mutex;
 use std::time::Duration;

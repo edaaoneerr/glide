@@ -1,4 +1,4 @@
-//! monkvm-core: platform independent pieces of the KVM.
+//! glide-core: platform independent pieces of the KVM.
 //!
 //! * `layout`  – physical monitor model and cursor routing (the "dynamic" part)
 //! * `config`  – TOML configuration shared by both platforms
@@ -23,7 +23,7 @@ pub mod proto;
 
 /// CI stamps builds (tag "v0.2.0" -> "0.2.0", else 0.1.<run number>);
 /// local builds use the crate version.
-pub const VERSION: &str = match option_env!("MONKVM_VERSION") {
+pub const VERSION: &str = match option_env!("GLIDE_VERSION") {
     Some(v) => strip_v(v),
     None => env!("CARGO_PKG_VERSION"),
 };

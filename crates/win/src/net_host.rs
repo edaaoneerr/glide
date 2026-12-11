@@ -2,9 +2,9 @@
 //! replaces the old one (fast reconnect after sleep / Wi-Fi drop).
 
 use crate::shared::*;
-use monkvm_core::net;
-use monkvm_core::proto::{self, AgentMsg, HostMsg};
-use monkvm_core::{info, warn};
+use glide_core::net;
+use glide_core::proto::{self, AgentMsg, HostMsg};
+use glide_core::{info, warn};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -69,9 +69,9 @@ fn handle(shared: Arc<Shared>, s: TcpStream, key: [u8; 32], peer: String) {
     // First message must be Hello.
     let hello = reader.recv(Some(Duration::from_secs(5))).ok().and_then(|b| proto::decode::<AgentMsg>(&b).ok());
     let name = match hello {
-        Some(AgentMsg::Hello { version, name }) if version == monkvm_core::PROTOCOL_VERSION => name,
+        Some(AgentMsg::Hello { version, name }) if version == glide_core::PROTOCOL_VERSION => name,
         Some(AgentMsg::Hello { version, .. }) => {
-            warn!("{peer}: protocol {version} != {}", monkvm_core::PROTOCOL_VERSION);
+            warn!("{peer}: protocol {version} != {}", glide_core::PROTOCOL_VERSION);
             return;
         }
         _ => {
@@ -83,7 +83,7 @@ fn handle(shared: Arc<Shared>, s: TcpStream, key: [u8; 32], peer: String) {
     drop_connection(&shared, "replaced by new connection");
     let gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
     *STREAM.lock().unwrap() = writer.try_clone_stream().ok();
-    let _ = writer.send_msg(&HostMsg::Welcome { version: monkvm_core::PROTOCOL_VERSION });
+    let _ = writer.send_msg(&HostMsg::Welcome { version: glide_core::PROTOCOL_VERSION });
 
     let (tx, rx) = mpsc::channel::<HostMsg>();
     *shared.out.lock().unwrap() = Some(tx);
@@ -190,7 +190,7 @@ pub fn run_pairing(shared: Arc<Shared>) {
                     .rsplit(':')
                     .next()
                     .and_then(|p| p.parse::<u16>().ok())
-                    .unwrap_or(monkvm_core::DEFAULT_PORT);
+                    .unwrap_or(glide_core::DEFAULT_PORT);
                 let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into());
                 let mut reply = net::DISCOVER_REPLY.to_vec();
                 reply.extend_from_slice(format!(" {port} {name}").as_bytes());
@@ -220,7 +220,7 @@ pub fn run_pairing(shared: Arc<Shared>) {
 }
 
 fn pair_one(shared: &Arc<Shared>, s: TcpStream) -> Result<(), String> {
-    use monkvm_core::proto::PairMsg;
+    use glide_core::proto::PairMsg;
     let peer = s.peer_addr().map(|a| a.to_string()).unwrap_or_default();
     let (mut r, mut w, code) = net::pair_accept(s).map_err(|e| e.to_string())?;
     let b = r.recv(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
@@ -244,7 +244,7 @@ fn pair_one(shared: &Arc<Shared>, s: TcpStream) -> Result<(), String> {
     }
     let (key, port) = {
         let c = shared.cfg.read().unwrap();
-        let port = c.network.listen.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(monkvm_core::DEFAULT_PORT);
+        let port = c.network.listen.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(glide_core::DEFAULT_PORT);
         (c.network.key.clone(), port)
     };
     let host_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into());

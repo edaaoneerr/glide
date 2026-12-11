@@ -10,16 +10,16 @@
 //! there is no 250 ms freeze after a jump.
 
 use crate::ffi::*;
-use monkvm_core::config::{Input, MacOpts};
-use monkvm_core::keymap::{self, *};
-use monkvm_core::layout::{Dir, OsDisplay, Rect};
-use monkvm_core::proto::AgentMsg;
+use glide_core::config::{Input, MacOpts};
+use glide_core::keymap::{self, *};
+use glide_core::layout::{Dir, OsDisplay, Rect};
+use glide_core::proto::AgentMsg;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 static CURSOR_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Hide the Mac cursor although monkvm is a background app (the same
+/// Hide the Mac cursor although Glide is a background app (the same
 /// private CoreGraphics connection property other KVMs use).
 pub fn hide_cursor() {
     use std::sync::atomic::Ordering;
@@ -43,7 +43,7 @@ pub fn hide_cursor() {
             setp(c, c, nsstring("SetsCursorInBackground"), yes);
         }
         CGDisplayHideCursor(CGMainDisplayID());
-        monkvm_core::info!("Mac cursor hidden");
+        glide_core::info!("Mac cursor hidden");
     }));
 }
 
@@ -70,14 +70,14 @@ fn guard_park(x: f64, y: f64) {
             }
         }
         if fixed > 0 {
-            monkvm_core::info!("park: cursor pulled back {fixed}x after leaving, re-parked at ({x},{y})");
+            glide_core::info!("park: cursor pulled back {fixed}x after leaving, re-parked at ({x},{y})");
         }
     });
 }
 
 pub fn diag_state() -> String {
     use std::sync::atomic::Ordering;
-    format!("cursor hidden by monkvm {}  parked {}", CURSOR_HIDDEN.load(Ordering::Relaxed), PARKED.load(Ordering::Relaxed))
+    format!("cursor hidden by Glide {}  parked {}", CURSOR_HIDDEN.load(Ordering::Relaxed), PARKED.load(Ordering::Relaxed))
 }
 
 pub static PARKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
