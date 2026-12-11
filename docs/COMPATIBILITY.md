@@ -1,6 +1,6 @@
 # Hardware compatibility
 
-glide's cursor crossing, clipboard and audio work on any monitors. What
+Glide's cursor crossing, clipboard and audio work on any monitors. What
 depends on the hardware is **switching a monitor's input from the computer**
 (hotkeys and clicking a monitor in the panel), which goes over DDC/CI.
 
@@ -11,7 +11,7 @@ depends on the hardware is **switching a monitor's input from the computer**
    DDC/CI is enabled in the monitor's own menu.
 2. **LG alternate protocol** (`method = "nvapi"`): many recent LG monitors
    ignore VCP 0x60 and only switch with LG's own command (VCP 0xF4 sent from
-   I2C source address 0x50). Windows' API cannot send that, so glide writes
+   I2C source address 0x50). Windows' API cannot send that, so Glide writes
    the DDC frame itself over the **NVIDIA** GPU's I2C bus (NVAPI). On AMD or
    Intel GPUs this method is skipped and standard DDC is tried instead.
    First start picks this automatically for LG (EDID vendor `GSM`) monitors.

@@ -1,5 +1,5 @@
 name: rename releases
-# Manual only: renames release titles "monkvm X" to "glide X" (the app was renamed). Titles only; tags and files stay.
+# Manual only: renames release titles "monkvm X" to "Glide X" (the app was renamed). Titles only; tags and files stay.
 on:
   workflow_dispatch:
 
@@ -16,6 +16,6 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.name | startswith("monkvm")) | .tag_name' |
           while read -r T; do
             N=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$T" --jq .name)
-            echo "$T: $N -> glide${N#monkvm}"
-            gh release edit "$T" --repo "$GITHUB_REPOSITORY" --title "glide${N#monkvm}"
+            echo "$T: $N -> Glide${N#monkvm}"
+            gh release edit "$T" --repo "$GITHUB_REPOSITORY" --title "Glide${N#monkvm}"
           done

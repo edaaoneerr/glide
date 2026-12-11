@@ -1,0 +1,25 @@
+name: promote release
+# Manual only: turns a test build (pre-release) into the stable release
+# everyone is offered, and marks it as the latest.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to make stable, e.g. v0.1.96"
+        type: string
+        required: true
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          case "$TAG" in v[0-9]*) ;; *) echo "not a version tag: $TAG"; exit 1 ;; esac
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,name,isPrerelease
