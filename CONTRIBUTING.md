@@ -1,4 +1,4 @@
-# Contributing to glide
+# Contributing to Glide
 
 Thanks for helping! Issues, compatibility reports and pull requests are all welcome.
 
