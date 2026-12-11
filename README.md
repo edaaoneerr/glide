@@ -12,9 +12,8 @@ monitor's own input follow the computer that monitor shows.
 
 <!-- TODO: add docs/media/demo.gif (cursor crosses from the left monitor to the right one, control moves from Windows to the Mac) above the screenshots -->
 <p>
-<img src="docs/media/panel-home-tr-light.png" width="260" alt="Panel: home">
-<img src="docs/media/panel-monitors-tr-light.png" width="260" alt="Panel: monitors">
-<img src="docs/media/panel-hotkeys-en-dark.png" width="260" alt="Panel: hotkeys">
+<img src="docs/media/panel-mac-dark.png" width="300" alt="Glide panel on the Mac (dark)">
+<img src="docs/media/panel-windows-light.png" width="300" alt="Glide panel on Windows (light)">
 </p>
 
 ## How is this different from Synergy / Deskflow / Barrier?
