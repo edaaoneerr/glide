@@ -1,30 +1,30 @@
-# Contributing to monkvm
+# Contributing to glide
 
 Thanks for helping! Issues, compatibility reports and pull requests are all welcome.
 
 ## Easiest ways to help
 
-- **Report your monitors** with the [compatibility template](https://github.com/edaaoneerr/monkvm/issues/new?template=compatibility.yml),
+- **Report your monitors** with the [compatibility template](https://github.com/edaaoneerr/glide/issues/new?template=compatibility.yml),
   or add a row to [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
-- Pick a [good first issue](https://github.com/edaaoneerr/monkvm/labels/good%20first%20issue).
+- Pick a [good first issue](https://github.com/edaaoneerr/glide/labels/good%20first%20issue).
 - Translate the panel: strings live in the `STR` table at the top of the script
   in [`packaging/ui/panel.html`](packaging/ui/panel.html).
 
 ## Development
 
 ```sh
-cargo test -p monkvm-core                       # runs anywhere
+cargo test -p glide-core                       # runs anywhere
 rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin
-cargo check -p monkvm-win --target x86_64-pc-windows-gnu
-cargo check -p monkvm-mac --target aarch64-apple-darwin
+cargo check -p glide-win --target x86_64-pc-windows-gnu
+cargo check -p glide-mac --target aarch64-apple-darwin
 ```
 
-Full builds need the real OS (Windows for `monkvm.exe`, macOS for the `.app`);
+Full builds need the real OS (Windows for `glide.exe`, macOS for the `.app`);
 CI builds both on every push and pull request, and you can download the
 results from the run's *Artifacts*.
 
 The panel is plain HTML/JS: open `packaging/ui/panel.html` in a browser and
-call `monkvm.update({...})` from the console with a state object (see
+call `glide.update({...})` from the console with a state object (see
 `ui_state` in `crates/win/src/hub.rs`) to work on it without hardware.
 
 ### Where things are
@@ -40,7 +40,7 @@ call `monkvm.update({...})` from the console with a state object (see
 
 ## Pull requests
 
-- Keep logic in `monkvm-core` where you can, with a unit test.
+- Keep logic in `glide-core` where you can, with a unit test.
 - Never hard-code a monitor model, EDID id, IP address or path: everything
   hardware specific is detected or lives in `config.toml`.
 - Hardware you could not test: say so in the PR. Nobody owns every monitor.
@@ -54,7 +54,7 @@ Pushing to `main` builds but does **not** publish. To release:
 git tag v0.2.0 && git push origin v0.2.0
 ```
 
-CI builds `monkvm.exe` and `monkvm-mac.zip` and attaches them to the release.
+CI builds `glide.exe` and `glide-mac.zip` and attaches them to the release.
 Both apps check GitHub Releases every 6 hours and offer the update in the
 panel (Settings → Updates); nobody has to uninstall anything.
 

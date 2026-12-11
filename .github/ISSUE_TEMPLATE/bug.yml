@@ -15,7 +15,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: monkvm version (bottom of the panel)
+      label: glide version (bottom of the panel)
     validations:
       required: true
   - type: textarea

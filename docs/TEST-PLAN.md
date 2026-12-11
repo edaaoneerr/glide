@@ -2,7 +2,7 @@
 
 Durum: ✅ geçti (otomatik) · ⏳ fiziksel donanım gerekli, henüz yapılmadı · ❌ başarısız
 
-## Otomatik (donanımsız) testler — `cargo test -p monkvm-core`
+## Otomatik (donanımsız) testler — `cargo test -p glide-core`
 
 | Test | Durum |
 |---|---|
@@ -25,9 +25,9 @@ Durum: ✅ geçti (otomatik) · ⏳ fiziksel donanım gerekli, henüz yapılmad�
 Hepsi ⏳ — **henüz yapılmadı**, başarılı sayılmaz.
 
 ### 1. Monitör girişi
-- [ ] `monkvm --diag`: LG ve ASUS EDID ile bulunuyor, winddc numaraları doğru
-- [ ] `monkvm --switch ASUS mac` / `win` (dxva2)
-- [ ] `monkvm --switch LG mac` / `win` (NVAPI, winddc'siz)
+- [ ] `glide --diag`: LG ve ASUS EDID ile bulunuyor, winddc numaraları doğru
+- [ ] `glide --switch ASUS mac` / `win` (dxva2)
+- [ ] `glide --switch LG mac` / `win` (NVAPI, winddc'siz)
 - [ ] Giriş değişince LG 540 Hz / 720 Hz Dual-Mode, HDR, G-SYNC durumu aynı kalıyor
 - [ ] Monitör tuşuyla elle değiştirme algılanıyor (ASUS: DDC okuma; LG: hotplug)
 
@@ -76,7 +76,7 @@ Existing install (config.toml already there) must behave exactly as before:
 - [ ] Language EN/TR and theme light/dark on both panels and native menus
 - [ ] Mac: Connect by address (IP + pasted key) without Terminal
 
-Fresh install (rename/move `%APPDATA%\monkvm` aside first):
+Fresh install (rename/move `%APPDATA%\glide` aside first):
 - [ ] First start creates monitors from what Windows sees (names, layout, current input)
 - [ ] Read monitor inputs lists the inputs; picking the Mac input makes switching work
 - [ ] LG gets the alternate protocol automatically
@@ -87,16 +87,16 @@ Fresh install (rename/move `%APPDATA%\monkvm` aside first):
 - [ ] Ctrl+Alt+F-key hotkeys typed on the Mac keyboard work in this mode.
 - [ ] Move back right past the ASUS edge: the Mac cursor reappears on the LG where it entered; the Mac devices work on the Mac again.
 - [ ] While in this mode, touch the Windows mouse: Windows mouse takes over at once, the Mac trackpad works on the Mac again (cursor reappears when moved).
-- [ ] Hold a key on the Mac, cross: no stuck key on either side. Quit monkvm on the Mac while crossed: Windows releases everything.
+- [ ] Hold a key on the Mac, cross: no stuck key on either side. Quit glide on the Mac while crossed: Windows releases everything.
 - [ ] Settings → "Mac'in kendi faresi ve klavyesi Windows'a geçsin" off: pushing the edge does nothing.
 - [ ] Half-cursor fix: Windows mouse Mac→Windows across the ASUS with the ASUS input switching: no half Mac cursor left at the edge.
 
 ### Sound test, mic driver, Windows cursor (0.1.39) — ⏳ not tested on hardware yet
-- [ ] Mac panel shows "Sanal mikrofonun yeni sürümü var → Güncelle" (driver now declares AudioServerPlugIn_Network; without it the sandboxed driver could not open its UDP socket, so no voice reached Mac apps). After updating: Ses testi → Giriş → monkvm Mikrofon, speak into the Corsair: "Giriş seviyesi" moves; "3 sn kaydet" plays your voice back.
+- [ ] Mac panel shows "Sanal mikrofonun yeni sürümü var → Güncelle" (driver now declares AudioServerPlugIn_Network; without it the sandboxed driver could not open its UDP socket, so no voice reached Mac apps). After updating: Ses testi → Giriş → glide Mikrofon, speak into the Corsair: "Giriş seviyesi" moves; "3 sn kaydet" plays your voice back.
 - [ ] Windows panel: Ses testi → Giriş → Corsair: level moves; "Kendi sesimi dinle" plays it in the headset; "Mac'e giden" shows packets (or a firewall hint).
 - [ ] Ses testi → Çıkış → Çal: chime in the selected device (Windows) / Mac output.
-- [ ] Windows mouse crosses ASUS → LG (Mac) while the LG leaves Windows: no sliver of the Windows cursor at the ASUS right edge; cursor back to normal when coming back. Kill monkvm.exe while on the Mac: next start restores the cursor.
-- [ ] 0.1.46 half cursor root cause (from diag on her hardware: Mac sees LG at 2560..5120 while it shows Windows; park = LG centre; cursor was found pulled back to the ASUS edge): the confine tap no longer touches monkvm's own events or a parked cursor. Self-test: Windows SendInput crossings LG→ASUS→LG ×20, diag.request after each, Mac cursor must be at the park point (3840,720) or hidden every time.
+- [ ] Windows mouse crosses ASUS → LG (Mac) while the LG leaves Windows: no sliver of the Windows cursor at the ASUS right edge; cursor back to normal when coming back. Kill glide.exe while on the Mac: next start restores the cursor.
+- [ ] 0.1.46 half cursor root cause (from diag on her hardware: Mac sees LG at 2560..5120 while it shows Windows; park = LG centre; cursor was found pulled back to the ASUS edge): the confine tap no longer touches glide's own events or a parked cursor. Self-test: Windows SendInput crossings LG→ASUS→LG ×20, diag.request after each, Mac cursor must be at the park point (3840,720) or hidden every time.
 
 ## 0.1.52: Mac microphone bridge
 
