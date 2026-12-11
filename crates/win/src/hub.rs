@@ -35,7 +35,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
 
     refresh_win_displays(&shared);
     // No DDC read-back of inputs (monitors report the selected input, not
-    // the shown one): state.toml holds what glide last did.
+    // the shown one): state.toml holds what Glide last did.
     loop {
         let ev = match rx.recv_timeout(hb) {
             Ok(e) => Some(e),
@@ -1102,7 +1102,7 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
             let sh = shared.clone();
             crate::vcable::install(move |err| {
                 *sh.audio_note.lock().unwrap() = Some(match err {
-                    None => "VB-CABLE kurulumu açıldı: \"Install Driver\"a bas, bitince glide'ı yeniden başlat".into(),
+                    None => "VB-CABLE kurulumu açıldı: \"Install Driver\"a bas, bitince Glide'ı yeniden başlat".into(),
                     Some(e) => format!("VB-CABLE: {e}"),
                 });
                 sh.tray_refresh();
@@ -1444,7 +1444,7 @@ fn selftest_cursor(shared: &Arc<Shared>) {
         let park = inj.split("park Some((").nth(1).and_then(|r| r.split("))").next()).map(|p| p.replace(' ', ""));
         let at = cursor.split('(').nth(1).and_then(|r| r.split(')').next()).map(|p| p.replace(' ', ""));
         let good = back
-            && (state.contains("hidden by glide true")
+            && (state.contains("hidden by Glide true")
                 || matches!((&park, &at), (Some(p), Some(a)) if {
                     let pv: Vec<f64> = p.split(',').filter_map(|v| v.parse().ok()).collect();
                     let av: Vec<f64> = a.split(',').filter_map(|v| v.parse().ok()).collect();

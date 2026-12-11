@@ -106,7 +106,7 @@ unsafe fn ensure_window() -> HWND {
     let hwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
         cls.as_ptr(),
-        wide("glide").as_ptr(),
+        wide("Glide").as_ptr(),
         WS_POPUP,
         0,
         0,

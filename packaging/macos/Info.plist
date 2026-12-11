@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>glide</string>
-  <key>CFBundleDisplayName</key><string>glide</string>
+  <key>CFBundleName</key><string>Glide</string>
+  <key>CFBundleDisplayName</key><string>Glide</string>
   <key>CFBundleIdentifier</key><string>com.monkvm.agent</string>
   <key>CFBundleExecutable</key><string>glide</string>
   <key>CFBundleIconFile</key><string>glide</string>
@@ -13,7 +13,7 @@
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>glide, Mac kulaklığının mikrofonunu Windows uygulamalarına iletmek ve ses testinde seviyeyi göstermek için mikrofonu dinler.</string>
-  <key>NSAudioCaptureUsageDescription</key><string>glide, Mac sesini Windows bilgisayara takılı kulaklıkta çalmak için sistem sesini yakalar.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Glide, Mac kulaklığının mikrofonunu Windows uygulamalarına iletmek ve ses testinde seviyeyi göstermek için mikrofonu dinler.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>Glide, Mac sesini Windows bilgisayara takılı kulaklıkta çalmak için sistem sesini yakalar.</string>
 </dict>
 </plist>

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 static CURSOR_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Hide the Mac cursor although glide is a background app (the same
+/// Hide the Mac cursor although Glide is a background app (the same
 /// private CoreGraphics connection property other KVMs use).
 pub fn hide_cursor() {
     use std::sync::atomic::Ordering;
@@ -77,7 +77,7 @@ fn guard_park(x: f64, y: f64) {
 
 pub fn diag_state() -> String {
     use std::sync::atomic::Ordering;
-    format!("cursor hidden by glide {}  parked {}", CURSOR_HIDDEN.load(Ordering::Relaxed), PARKED.load(Ordering::Relaxed))
+    format!("cursor hidden by Glide {}  parked {}", CURSOR_HIDDEN.load(Ordering::Relaxed), PARKED.load(Ordering::Relaxed))
 }
 
 pub static PARKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

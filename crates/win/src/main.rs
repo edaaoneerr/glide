@@ -1,5 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-//! glide for Windows (the host: keyboard and mouse are attached here).
+//! Glide for Windows (the host: keyboard and mouse are attached here).
 
 #[cfg(not(windows))]
 fn main() {
@@ -203,7 +203,7 @@ mod app {
     }
 
     fn usage() -> &'static str {
-        "glide [seçenek]\n\
+        "Glide [seçenek]\n\
          (seçeneksiz)              tepside çalıştır\n\
          --diag                    ekran/DDC teşhis raporu yazdır\n\
          --switch <monitör> <win|mac>   tek bir monitörün girişini değiştir (test)\n\
@@ -258,7 +258,7 @@ mod app {
         match args.first().map(|s| s.as_str()) {
             None => {}
             Some("--version") => {
-                println!("glide {}", glide_core::VERSION);
+                println!("Glide {}", glide_core::VERSION);
                 return;
             }
             Some("--diag") => {
@@ -322,7 +322,7 @@ mod app {
         }
         let cfg = learn_primary(cfg, &cfg_path);
         crate::mute::init(dir.clone());
-        info!("glide {} starting, config {}", glide_core::VERSION, cfg_path.display());
+        info!("Glide {} starting, config {}", glide_core::VERSION, cfg_path.display());
         let (bindings, errs) = cfg.bindings();
         for e in &errs {
             warn!("config: {e}");

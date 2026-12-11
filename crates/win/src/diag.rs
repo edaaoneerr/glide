@@ -90,7 +90,7 @@ pub fn hardware_report(cfg: &glide_core::config::Config) -> String {
 
 pub fn write_report(sh: &Arc<Shared>) -> PathBuf {
     let cfg = sh.cfg.read().unwrap().clone();
-    let mut s = format!("glide {} diagnostics\nconfig: {}\n\n", glide_core::VERSION, sh.cfg_path.display());
+    let mut s = format!("Glide {} diagnostics\nconfig: {}\n\n", glide_core::VERSION, sh.cfg_path.display());
     {
         let w = sh.world.lock().unwrap();
         let _ = writeln!(s, "control: {:?}  mac connected: {}  peer: {:?}", sh.control(), w.mac_connected, sh.peer.lock().unwrap());

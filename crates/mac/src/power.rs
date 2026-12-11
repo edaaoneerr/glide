@@ -54,7 +54,7 @@ pub fn watch_displays() {
 static SLEPT: AtomicBool = AtomicBool::new(false);
 
 /// Seconds since the last input on the Mac (its own trackpad/keyboard or
-/// anything glide injected).
+/// anything Glide injected).
 fn idle_secs() -> f64 {
     unsafe { CGEventSourceSecondsSinceLastEventType(1, u32::MAX) }
 }

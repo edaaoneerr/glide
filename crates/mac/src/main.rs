@@ -1,4 +1,4 @@
-//! glide for macOS (the agent: receives keyboard/mouse from Windows).
+//! Glide for macOS (the agent: receives keyboard/mouse from Windows).
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -161,7 +161,7 @@ fn main() {
         glide_core::info!("settings copied from {}", glide_core::config::legacy_config_dir().display());
     }
     if update::rename_legacy_bundle(&dir) {
-        return; // started again from glide.app
+        return; // started again from Glide.app
     }
     // Keep the login item pointing at this copy (the app moved or its
     // executable was renamed).

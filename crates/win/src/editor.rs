@@ -162,7 +162,7 @@ fn save_layout(sh: &Arc<Shared>, v: Vec<MonState>) {
     sh.input(InputCmd::Refresh);
 }
 
-const PAGE: &str = r#"<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>glide yerleşim</title>
+const PAGE: &str = r#"<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Glide yerleşim</title>
 <style>
 body{font:14px system-ui,sans-serif;margin:0;background:#16181c;color:#e8e8e8}
 header{padding:12px 16px;border-bottom:1px solid #333;display:flex;gap:16px;align-items:center}

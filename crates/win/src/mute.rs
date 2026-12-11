@@ -1,9 +1,9 @@
 //! "Sadece Mac" headset mode: Windows' own app sounds are muted (per app, in
-//! the Windows volume mixer) so only the Mac is heard.  glide's own playback
+//! the Windows volume mixer) so only the Mac is heard.  Glide's own playback
 //! of the Mac sound is never muted.
 //!
 //! Everything we mute is written to `muted.txt` first, and unmuted again when
-//! the mode ends, on quit, and on the next start if glide was killed while the
+//! the mode ends, on quit, and on the next start if Glide was killed while the
 //! mode was on.  Sessions the user had muted themselves are left alone.
 
 use glide_core::{info, warn};

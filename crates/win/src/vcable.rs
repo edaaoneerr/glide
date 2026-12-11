@@ -17,7 +17,7 @@ use windows::Win32::System::Com::*;
 pub const PLAY_NAME: &str = "CABLE Input";
 const REC_NAME: &str = "CABLE Output";
 
-/// Is an app (other than glide) recording from "CABLE Output" right now?
+/// Is an app (other than Glide) recording from "CABLE Output" right now?
 /// Called from the audio thread about twice a second while the headset is
 /// on the Mac.
 pub fn app_recording() -> bool {
@@ -107,7 +107,7 @@ fn open_page() {
 
 /// Friendly names of Bluetooth audio endpoints (render or capture).  A
 /// Bluetooth headset paired with both computers (AirPods) jumps to Windows
-/// as soon as glide opens it here: those are never opened automatically.
+/// as soon as Glide opens it here: those are never opened automatically.
 pub fn bluetooth_names(capture: bool) -> Vec<String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);

@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// kCGEventSourceUserData stamped on every event glide posts.
+/// kCGEventSourceUserData stamped on every event Glide posts.
 pub const MAGIC: i64 = 0x4D4B_564D;
 
 static ON: AtomicBool = AtomicBool::new(false);

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Backup of glide's Mac settings (deletes and changes nothing).
+# Backup of Glide's Mac settings (deletes and changes nothing).
 # Usage: sh tools/backup-mac.sh
 set -e
 dst="$HOME/glide-backup-$(date +%Y%m%d-%H%M%S)"

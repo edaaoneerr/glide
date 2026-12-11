@@ -56,37 +56,28 @@ fn copy_w(dst: &mut [u16], s: &str) {
     dst[w.len()] = 0;
 }
 
-/// The glide icon with a status dot (grey = Mac offline, blue = Windows has
-/// control, orange = the Mac has control), pre-rendered for the usual tray
-/// sizes (100 % .. 300 % scaling).
-const TRAY_PNGS: [[(i32, &[u8]); 6]; 3] = [
+/// The two Glide screens: bright while the Mac is connected, faded when not.
+/// Pre-rendered for the usual tray sizes (100 % .. 300 % scaling).
+const TRAY_PNGS: [[(i32, &[u8]); 6]; 2] = [
     [
-        (16, include_bytes!("../assets/tray-offline-16.png")),
-        (20, include_bytes!("../assets/tray-offline-20.png")),
-        (24, include_bytes!("../assets/tray-offline-24.png")),
-        (32, include_bytes!("../assets/tray-offline-32.png")),
-        (40, include_bytes!("../assets/tray-offline-40.png")),
-        (48, include_bytes!("../assets/tray-offline-48.png")),
+        (16, include_bytes!("../assets/tray-off-16.png")),
+        (20, include_bytes!("../assets/tray-off-20.png")),
+        (24, include_bytes!("../assets/tray-off-24.png")),
+        (32, include_bytes!("../assets/tray-off-32.png")),
+        (40, include_bytes!("../assets/tray-off-40.png")),
+        (48, include_bytes!("../assets/tray-off-48.png")),
     ],
     [
-        (16, include_bytes!("../assets/tray-win-16.png")),
-        (20, include_bytes!("../assets/tray-win-20.png")),
-        (24, include_bytes!("../assets/tray-win-24.png")),
-        (32, include_bytes!("../assets/tray-win-32.png")),
-        (40, include_bytes!("../assets/tray-win-40.png")),
-        (48, include_bytes!("../assets/tray-win-48.png")),
-    ],
-    [
-        (16, include_bytes!("../assets/tray-mac-16.png")),
-        (20, include_bytes!("../assets/tray-mac-20.png")),
-        (24, include_bytes!("../assets/tray-mac-24.png")),
-        (32, include_bytes!("../assets/tray-mac-32.png")),
-        (40, include_bytes!("../assets/tray-mac-40.png")),
-        (48, include_bytes!("../assets/tray-mac-48.png")),
+        (16, include_bytes!("../assets/tray-on-16.png")),
+        (20, include_bytes!("../assets/tray-on-20.png")),
+        (24, include_bytes!("../assets/tray-on-24.png")),
+        (32, include_bytes!("../assets/tray-on-32.png")),
+        (40, include_bytes!("../assets/tray-on-40.png")),
+        (48, include_bytes!("../assets/tray-on-48.png")),
     ],
 ];
 
-/// Tray icon for state `idx` at the system's small-icon size; None if
+/// Tray icon (0 = not connected, 1 = connected) at the system's small-icon size; None if
 /// Windows cannot read the PNG (then the drawn fallback is used).
 unsafe fn glide_icon(idx: usize) -> Option<HICON> {
     use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
@@ -134,16 +125,14 @@ unsafe fn make_icon(color: u32, dot: bool) -> HICON {
 pub fn run(shared: Arc<Shared>) {
     let _ = SHARED.set(shared.clone());
     unsafe {
-        ICONS = [
-            glide_icon(0).unwrap_or_else(|| make_icon(0xFF80_8080, false)) as isize, // grey: Mac offline
-            glide_icon(1).unwrap_or_else(|| make_icon(0xFF29_7BE6, true)) as isize, // blue: Windows has control
-            glide_icon(2).unwrap_or_else(|| make_icon(0xFFE6_7E22, true)) as isize, // orange: Mac has control
-        ];
+        let off = glide_icon(0).unwrap_or_else(|| make_icon(0xFF80_8080, false)) as isize;
+        let on = glide_icon(1).unwrap_or_else(|| make_icon(0xFF29_7BE6, true)) as isize;
+        ICONS = [off, on, on]; // not connected, Windows has control, Mac has control
         let hinst = GetModuleHandleW(null());
         let cls = wide("glide_tray");
         let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst, lpszClassName: cls.as_ptr(), ..std::mem::zeroed() };
         RegisterClassW(&wc);
-        let hwnd = CreateWindowExW(0, cls.as_ptr(), wide("glide tray").as_ptr(), WS_OVERLAPPED, 0, 0, 0, 0, null_mut(), null_mut(), hinst, null());
+        let hwnd = CreateWindowExW(0, cls.as_ptr(), wide("Glide tray").as_ptr(), WS_OVERLAPPED, 0, 0, 0, 0, null_mut(), null_mut(), hinst, null());
         TASKBAR_CREATED = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         shared.tray_hwnd.store(hwnd as isize, Ordering::Release);
         add_icon(hwnd);
@@ -203,7 +192,7 @@ pub fn status_line(sh: &Shared) -> String {
     let tr = turkish(sh);
     let conn = if sh.connected() { pick(tr, "Mac connected", "Mac bağlı") } else { pick(tr, "Mac not connected", "Mac bağlı değil") };
     let err = sh.last_error.lock().unwrap().clone().map(|e| format!(" | {e}")).unwrap_or_default();
-    format!("glide | {} | {}: {} | {conn}{err}", mons.join(", "), pick(tr, "Control", "Kontrol"), sh.control().name())
+    format!("Glide | {} | {}: {} | {conn}{err}", mons.join(", "), pick(tr, "Control", "Kontrol"), sh.control().name())
 }
 
 unsafe fn update_icon(hwnd: HWND) {

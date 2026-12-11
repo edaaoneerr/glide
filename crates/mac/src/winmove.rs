@@ -1,7 +1,7 @@
 //! Mac side of "keep the desktop usable when a monitor shows Windows":
 //! the main display follows the monitors the Mac can see, and app windows
 //! on a display that shows Windows move to a visible one (and back later).
-//! Uses the Accessibility API, which glide already has permission for.
+//! Uses the Accessibility API, which Glide already has permission for.
 
 use crate::agent;
 use crate::displays;

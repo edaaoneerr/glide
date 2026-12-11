@@ -61,10 +61,10 @@ jobs:
           cargo build --release -p glide-mac --target x86_64-apple-darwin
       - name: Universal .app bundle
         run: |
-          APP=dist/glide.app
+          APP=dist/Glide.app
           mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
           cp packaging/macos/Info.plist $APP/Contents/Info.plist
-          cp packaging/icons/glide.icns packaging/icons/menubar.png $APP/Contents/Resources/
+          cp packaging/icons/glide.icns packaging/icons/menubar-on.png packaging/icons/menubar-off.png $APP/Contents/Resources/
           lipo -create -output $APP/Contents/MacOS/glide \
             target/aarch64-apple-darwin/release/glide-mac \
             target/x86_64-apple-darwin/release/glide-mac
@@ -80,19 +80,19 @@ jobs:
           cmake --build $RUNNER_TEMP/mic-build --config Release -j 4
           DRV=$(find $RUNNER_TEMP/mic-build -maxdepth 3 -name monkvmMic.driver -type d | head -1)
           test -n "$DRV"
-          mkdir -p dist/glide.app/Contents/Resources/licenses
-          cp -R "$DRV" dist/glide.app/Contents/Resources/
-          cp $RUNNER_TEMP/libASPL/LICENSE dist/glide.app/Contents/Resources/licenses/libASPL-LICENSE.txt
-          codesign --force --sign - --identifier com.monkvm.mic dist/glide.app/Contents/Resources/monkvmMic.driver
-          lipo -info dist/glide.app/Contents/Resources/monkvmMic.driver/Contents/MacOS/monkvmMic
+          mkdir -p dist/Glide.app/Contents/Resources/licenses
+          cp -R "$DRV" dist/Glide.app/Contents/Resources/
+          cp $RUNNER_TEMP/libASPL/LICENSE dist/Glide.app/Contents/Resources/licenses/libASPL-LICENSE.txt
+          codesign --force --sign - --identifier com.monkvm.mic dist/Glide.app/Contents/Resources/monkvmMic.driver
+          lipo -info dist/Glide.app/Contents/Resources/monkvmMic.driver/Contents/MacOS/monkvmMic
       # Installs from before the rename update themselves by downloading
       # monkvm-mac.zip and expect monkvm.app/Contents/MacOS/monkvm-mac in it.
       # Ship the same app under that layout too; once it runs it moves
-      # itself to glide.app.  Remove when no monkvm installs are left.
+      # itself to Glide.app.  Remove when no monkvm installs are left.
       - name: Legacy monkvm.app for old updaters
         run: |
           set -euo pipefail
-          ditto dist/glide.app dist/monkvm.app
+          ditto dist/Glide.app dist/monkvm.app
           mv dist/monkvm.app/Contents/MacOS/glide dist/monkvm.app/Contents/MacOS/monkvm-mac
           plutil -replace CFBundleExecutable -string monkvm-mac dist/monkvm.app/Contents/Info.plist
       - name: Sign (Developer ID + notarize when secrets exist, else ad-hoc)
@@ -104,7 +104,7 @@ jobs:
           NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
         run: |
           set -euo pipefail
-          APP=dist/glide.app
+          APP=dist/Glide.app
           LEGACY=dist/monkvm.app
           if [ -z "${CERT_P12:-}" ]; then
             echo "No signing secrets: ad-hoc signature"
@@ -132,7 +132,7 @@ jobs:
               for A in $APP $LEGACY; do
                 codesign --force --sign - --identifier com.monkvm.agent -r='designated => identifier "com.monkvm.agent"' $A
               done
-              cd dist && ditto -c -k --keepParent glide.app glide-mac.zip && ditto -c -k --keepParent monkvm.app monkvm-mac.zip
+              cd dist && ditto -c -k --keepParent Glide.app glide-mac.zip && ditto -c -k --keepParent monkvm.app monkvm-mac.zip
               exit 0
             fi
             for A in $APP $LEGACY; do
@@ -150,7 +150,7 @@ jobs:
               echo "$NOTARY_P8" | tr -d ' \r\n' | base64 --decode > $RUNNER_TEMP/key.p8
               # One submission for both apps.
               mkdir -p $RUNNER_TEMP/notarize
-              ditto $APP $RUNNER_TEMP/notarize/glide.app
+              ditto $APP $RUNNER_TEMP/notarize/Glide.app
               ditto $LEGACY $RUNNER_TEMP/notarize/monkvm.app
               ditto -c -k $RUNNER_TEMP/notarize $RUNNER_TEMP/notarize.zip
               xcrun notarytool submit $RUNNER_TEMP/notarize.zip --wait \
@@ -161,7 +161,7 @@ jobs:
               done
             fi
           fi
-          cd dist && ditto -c -k --keepParent glide.app glide-mac.zip && ditto -c -k --keepParent monkvm.app monkvm-mac.zip
+          cd dist && ditto -c -k --keepParent Glide.app glide-mac.zip && ditto -c -k --keepParent monkvm.app monkvm-mac.zip
       - uses: actions/upload-artifact@v4
         with:
           name: glide-macos
@@ -196,13 +196,13 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             # The tag already exists: attach the binaries to it.
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --title "glide $V" --notes-file "$NOTES" --generate-notes \
+              --title "Glide $V" --notes-file "$NOTES" --generate-notes \
               dist/glide-windows/glide.exe dist/glide-macos/glide-mac.zip $LEGACY
           else
             PRE=""; KIND="Stable build"
             if [ "${{ inputs.channel }}" != "stable" ]; then PRE="--prerelease"; KIND="Test build (Beta channel)"; fi
             gh release create "v$V" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" $PRE \
-              --title "glide $V" --notes "$KIND ${{ github.run_number }} from ${{ github.ref_name }} @ ${GITHUB_SHA::7}" \
+              --title "Glide $V" --notes "$KIND ${{ github.run_number }} from ${{ github.ref_name }} @ ${GITHUB_SHA::7}" \
               dist/glide-windows/glide.exe dist/glide-macos/glide-mac.zip $LEGACY
             # Only one test build at a time: drop the older pre-releases (and
             # their tags).  Stable releases are never touched.

@@ -1,9 +1,9 @@
-//! glide lives in one fixed place: %LOCALAPPDATA%\Programs\glide\glide.exe
+//! Glide lives in one fixed place: %LOCALAPPDATA%\Programs\glide\glide.exe
 //! (per user, no admin).  Windows remembers the firewall answer for a path,
 //! so keeping the path fixed means the "allow on networks" question is asked
 //! once, not after every update.
 //!
-//! Started from anywhere else (Downloads), glide copies itself there, drops
+//! Started from anywhere else (Downloads), Glide copies itself there, drops
 //! the "downloaded from the internet" mark, points "start with Windows" and a
 //! Start menu shortcut at it, starts that copy and exits.  Settings stay in
 //! %APPDATA%\glide and are not touched.
@@ -40,7 +40,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
     n(a) == n(b)
 }
 
-/// Is another glide (or an old monkvm) running?
+/// Is another Glide (or an old monkvm) running?
 pub fn other_instance() -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
@@ -55,7 +55,7 @@ pub fn other_instance() -> bool {
     })
 }
 
-/// Ask a running glide to quit and wait until it has.
+/// Ask a running Glide to quit and wait until it has.
 pub fn stop_other(timeout: Duration) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
     let t = Instant::now();
@@ -139,7 +139,7 @@ fn install_from(me: &Path) -> Result<(), String> {
     let d = dir();
     std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
     if other_instance() && !stop_other(Duration::from_secs(8)) {
-        return Err("the running glide did not quit".into());
+        return Err("the running Glide did not quit".into());
     }
     let target = exe();
     let tmp = d.join("glide.new.exe");
@@ -177,7 +177,7 @@ fn after_install(target: &Path) {
         }
     }
     if let Some(appdata) = std::env::var_os("APPDATA") {
-        let lnk = PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs\glide.lnk");
+        let lnk = PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs\Glide.lnk");
         let ps = format!(
             "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';$s.WorkingDirectory='{}';$s.Save()",
             lnk.display().to_string().replace('\'', "''"),

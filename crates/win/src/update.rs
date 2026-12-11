@@ -1,4 +1,4 @@
-//! In-app updates from GitHub Releases.  glide downloads the new exe itself,
+//! In-app updates from GitHub Releases.  Glide downloads the new exe itself,
 //! so it carries no "downloaded from the internet" mark (no SmartScreen
 //! prompt), and swaps it in at the fixed install path (no new firewall prompt).
 

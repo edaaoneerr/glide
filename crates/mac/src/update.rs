@@ -93,16 +93,19 @@ fn q(p: &std::path::Path) -> String {
 }
 
 /// The app used to be called monkvm: an old copy updating itself leaves
-/// this version in monkvm.app.  Move it to glide.app next to it and start it
+/// this version in monkvm.app (or glide.app from the first Glide builds).
+/// Move it to Glide.app next to it and start it
 /// from there (after this process exits).  True = this process should quit.
 pub fn rename_legacy_bundle(dir: &std::path::Path) -> bool {
     let Some(app) = bundle() else { return false };
-    if app.file_name().and_then(|n| n.to_str()) != Some("monkvm.app") {
+    let name = app.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+    if name != "monkvm.app" && name != "glide.app" {
         return false;
     }
-    let dest = app.with_file_name("glide.app");
+    let dest = app.with_file_name("Glide.app");
     let failed = dir.join("rename-failed");
-    if dest.exists() || failed.exists() {
+    // (glide.app -> Glide.app is the same folder on a case-insensitive disk.)
+    if (name == "monkvm.app" && dest.exists()) || failed.exists() {
         return false;
     }
     let script = format!(
@@ -119,7 +122,7 @@ pub fn rename_legacy_bundle(dir: &std::path::Path) -> bool {
             true
         }
         Err(e) => {
-            warn!("rename to glide.app: {e}");
+            warn!("rename to Glide.app: {e}");
             false
         }
     }
@@ -190,16 +193,16 @@ fn do_install(version: Option<String>) -> Result<(), String> {
     }
     let st = Command::new("/usr/bin/ditto").arg("-x").arg("-k").arg(&zip).arg(&work).status().map_err(|e| e.to_string())?;
     // Versions from before the rename ship monkvm.app (exe monkvm-mac).
-    let new_app = ["glide.app", "monkvm.app"].iter().map(|n| work.join(n)).find(|a| a.exists()).unwrap_or_else(|| work.join("glide.app"));
+    let new_app = ["Glide.app", "monkvm.app"].iter().map(|n| work.join(n)).find(|a| a.exists()).unwrap_or_else(|| work.join("Glide.app"));
     let ok = ["glide", "monkvm-mac"].iter().any(|e| new_app.join("Contents/MacOS").join(e).exists());
     if !st.success() || !ok {
-        return Err("the download is not a glide.app".into());
+        return Err("the download is not a Glide.app".into());
     }
     let _ = Command::new("/usr/bin/xattr").args(["-dr", "com.apple.quarantine"]).arg(&new_app).status();
     releases::backup_config(&agent::get().dir, glide_core::VERSION, &rel.version);
     // Swap after we exit; keep the old bundle if anything fails.  The new
-    // version always lives in glide.app (an old monkvm.app is replaced).
-    let dest = app.with_file_name("glide.app");
+    // version always lives in Glide.app (an old monkvm.app is replaced).
+    let dest = app.with_file_name("Glide.app");
     let old = app.with_extension("app.old");
     let script = format!(
         "while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n\

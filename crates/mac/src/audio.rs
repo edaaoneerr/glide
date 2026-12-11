@@ -272,7 +272,7 @@ unsafe impl Send for Engine {}
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
 /// Last routes from the host (re-applied after installing the driver).
-/// The default input before we made "glide Mikrofon" the default, to put
+/// The default input before we made "Glide Mikrofon" the default, to put
 /// it back when the microphone goes back to Windows.
 static PREV_INPUT: Mutex<Option<AudioObjectID>> = Mutex::new(None);
 const SCOPE_IN: u32 = fourcc(b"inpt");
@@ -327,7 +327,7 @@ pub fn default_input_name() -> String {
             return "-".into();
         }
         let ours = our_mic() == Some(d);
-        format!("{}{}", get_string(d, b"lnam").unwrap_or_default(), if ours { " (glide)" } else { "" })
+        format!("{}{}", get_string(d, b"lnam").unwrap_or_default(), if ours { " (Glide)" } else { "" })
     }
 }
 
@@ -336,7 +336,7 @@ unsafe fn set_default_input(dev: AudioObjectID) -> bool {
     AudioObjectSetPropertyData(SYSTEM, &a, 0, std::ptr::null(), 4, &dev as *const _ as _) == 0
 }
 
-/// Make the glide microphone the Mac's default input, so apps (and macOS,
+/// Make the Glide microphone the Mac's default input, so apps (and macOS,
 /// which otherwise likes to pick an iPhone nearby) use it.
 fn take_default_input() {
     unsafe {
@@ -347,7 +347,7 @@ fn take_default_input() {
         }
         if set_default_input(ours) {
             *PREV_INPUT.lock().unwrap() = Some(cur).filter(|&c| c != 0);
-            info!("audio: the glide microphone is now the default input");
+            info!("audio: the Glide microphone is now the default input");
         }
     }
 }
@@ -384,7 +384,7 @@ pub fn mic_level() -> Option<u32> {
 static LAST: Mutex<Option<(Routes, Vec<u8>, u16, u32, String)>> = Mutex::new(None);
 
 const MIC_DRIVER_PATH: &str = "/Library/Audio/Plug-Ins/HAL/monkvmMic.driver";
-pub const MIC_MISSING: &str = "Mac'te sanal mikrofon kurulu değil: Mac'teki glide panelinden \"Kur\"a bas";
+pub const MIC_MISSING: &str = "Mac'te sanal mikrofon kurulu değil: Mac'teki Glide panelinden \"Kur\"a bas";
 
 pub fn mic_driver_installed() -> bool {
     std::path::Path::new(MIC_DRIVER_PATH).exists()
@@ -471,9 +471,9 @@ pub fn install_mic_driver(
             }
             if seen {
                 let why = crate::micbridge::bind_error().unwrap_or_else(|| pick("no reply from the driver", "sürücüden yanıt yok"));
-                return Err(format!("{}: {why}", pick("the microphone appeared but cannot connect to glide", "mikrofon göründü ama glide'a bağlanamıyor")));
+                return Err(format!("{}: {why}", pick("the microphone appeared but cannot connect to Glide", "mikrofon göründü ama Glide'a bağlanamıyor")));
             }
-            Err(pick("installed, but macOS does not show \"glide Mikrofon\" yet: restart the Mac", "kuruldu ama macOS \"glide Mikrofon\"u henüz göstermiyor: Mac'i yeniden başlat"))
+            Err(pick("installed, but macOS does not show \"Glide Mikrofon\" yet: restart the Mac", "kuruldu ama macOS \"Glide Mikrofon\"u henüz göstermiyor: Mac'i yeniden başlat"))
         })();
         let _ = std::process::Command::new("/usr/bin/sudo").arg("-k").status();
         match &r {
@@ -660,7 +660,7 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
     }
     if routes.mic_to_mac {
         if mic_driver_installed() {
-            // Our own driver ("glide Mikrofon") does its own buffering:
+            // Our own driver ("Glide Mikrofon") does its own buffering:
             // forward the decrypted PCM to it on the loopback interface.
             let rx = sh.clone();
             eng.threads.push(std::thread::spawn(move || {
@@ -688,7 +688,7 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
                     }
                 }
             }));
-            state(true, "mikrofon -> Mac (glide)".into());
+            state(true, "mikrofon -> Mac (Glide)".into());
         } else {
             let rx = sh.clone();
             eng.threads.push(std::thread::spawn(move || {
@@ -811,7 +811,7 @@ unsafe fn start_tap(sh: &Arc<Shared>) -> Result<Tap, String> {
             msg!((); desc, "setPrivateTap:", true => bool);
         }
         if responds(desc, "setName:") {
-            msg!((); desc, "setName:", nsstring("glide") => Id);
+            msg!((); desc, "setName:", nsstring("Glide") => Id);
         }
         let uuid = from_nsstring(msg!(Id; msg!(Id; desc, "UUID"), "UUIDString")).unwrap_or_default();
         let mut tap = 0u32;
@@ -831,7 +831,7 @@ unsafe fn start_tap(sh: &Arc<Shared>) -> Result<Tap, String> {
         let out_uid = get_string(out_dev, b"uid ").unwrap_or_default();
         let agg_uid = format!("com.glide.tap.{}", std::process::id());
         let mut pairs = vec![
-            ("name", nsstring("glide tap")),
+            ("name", nsstring("Glide tap")),
             ("uid", nsstring(&agg_uid)),
             ("private", nsnum(1)),
             ("stacked", nsnum(0)),
@@ -1160,7 +1160,7 @@ unsafe extern "C" fn mic_proc(
 //
 // For the panel: the Mac's input/output devices (choose the default), the
 // live level of the default input (what apps really get, e.g. from
-// "glide Mikrofon"), record 3 s and play it back, and a test sound.
+// "Glide Mikrofon"), record 3 s and play it back, and a test sound.
 // Runs only while the panel's sound test is open (renewed every 2 s).
 
 fn transport(d: AudioObjectID) -> &'static str {

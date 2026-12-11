@@ -13,15 +13,9 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct NSRange {
-    location: usize,
-    length: usize,
-}
-
 static STATUS_ITEM: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
-static HAS_IMAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Menu bar images: [not connected, connected].
+static MENU_IMAGES: [AtomicPtr<c_void>; 2] = [AtomicPtr::new(null_mut()), AtomicPtr::new(null_mut())];
 static DELEGATE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static MENU: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static HOTKEYS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
@@ -66,29 +60,18 @@ pub fn refresh_title() {
             return;
         }
         let st = agent::get().status.lock().unwrap().clone();
-        // glide icon + a status dot: grey = not connected, green = connected,
-        // green ring = this Mac has the keyboard and mouse.
-        let (dot, green) = if !st.connected {
-            ("○", false)
-        } else if st.control_here {
-            ("◉", true)
-        } else {
-            ("●", true)
-        };
+        // The two Glide screens: bright while connected, faded when not.
         let button = msg!(Id; item, "button");
         if !button.is_null() {
-            let prefix = if HAS_IMAGE.load(Ordering::Acquire) { " " } else { "glide " };
-            let text = format!("{prefix}{dot}");
-            let a = msg!(Id; msg!(Id; class("NSMutableAttributedString"), "alloc"), "initWithString:", nsstring(&text) => Id);
-            let color = if green {
-                msg!(Id; class("NSColor"), "systemGreenColor")
+            let img = MENU_IMAGES[st.connected as usize].load(Ordering::Acquire);
+            if !img.is_null() {
+                msg!((); button, "setImage:", img => Id);
+                msg!((); button, "setTitle:", nsstring("") => Id);
             } else {
-                msg!(Id; class("NSColor"), "secondaryLabelColor")
-            };
-            let range = NSRange { location: prefix.encode_utf16().count(), length: dot.encode_utf16().count() };
-            msg!((); a, "addAttribute:value:range:", nsstring("NSColor") => Id, color => Id, range => NSRange);
-            msg!((); button, "setAttributedTitle:", a => Id);
-            msg!((); a, "release");
+                // No images (not run from the .app): text with a dot.
+                let text = if st.connected { "Glide ●" } else { "Glide ○" };
+                msg!((); button, "setTitle:", nsstring(text) => Id);
+            }
         }
         crate::panel::render();
     }));
@@ -304,7 +287,7 @@ unsafe extern "C" fn tap_cb(_p: *mut c_void, ty: u32, e: CGEventRef, _user: *mut
     if !a.cfg.mac.confine_local_cursor {
         return e;
     }
-    // THE half cursor: glide parks the Mac cursor on a display that shows
+    // THE half cursor: Glide parks the Mac cursor on a display that shows
     // Windows (deliberately invisible there).  Move events we had posted
     // just before still arrive here afterwards; seeing the cursor on a
     // "hidden" display, this tap pulled it back to the nearest visible
@@ -344,7 +327,7 @@ pub fn run_app() {
         // Keep the process out of App Nap: the network thread must not be throttled.
         let pi = msg!(Id; class("NSProcessInfo"), "processInfo");
         let opts: u64 = (0x00FF_FFFFu64 & !(1u64 << 20)) | 0xFF_0000_0000;
-        let act = msg!(Id; pi, "beginActivityWithOptions:reason:", opts => u64, nsstring("glide low latency input") => Id);
+        let act = msg!(Id; pi, "beginActivityWithOptions:reason:", opts => u64, nsstring("Glide low latency input") => Id);
         msg!(Id; act, "retain");
 
         // Delegate class for the menu.
@@ -367,16 +350,19 @@ pub fn run_app() {
         msg!((); button, "setTarget:", del => Id);
         msg!((); button, "setAction:", sel("statusClicked:") => Sel);
         msg!(isize; button, "sendActionOn:", 20usize => usize); // left/right mouse up
-        // The glide icon left of the status dot (text "glide" if the image
-        // is missing, e.g. when run outside the .app bundle).
-        if let Some(res) = std::env::current_exe().ok().and_then(|e| e.parent()?.parent().map(|c| c.join("Resources/menubar.png"))) {
-            if res.exists() {
-                let img = msg!(Id; msg!(Id; class("NSImage"), "alloc"), "initWithContentsOfFile:", nsstring(&res.display().to_string()) => Id);
+        // The two Glide screens (bright = connected, faded = not); text if
+        // the images are missing, e.g. when run outside the .app bundle.
+        let res = std::env::current_exe().ok().and_then(|e| e.parent()?.parent().map(|c| c.join("Resources")));
+        if let Some(res) = res {
+            for (i, name) in ["menubar-off.png", "menubar-on.png"].iter().enumerate() {
+                let f = res.join(name);
+                if !f.exists() {
+                    continue;
+                }
+                let img = msg!(Id; msg!(Id; class("NSImage"), "alloc"), "initWithContentsOfFile:", nsstring(&f.display().to_string()) => Id);
                 if !img.is_null() {
-                    msg!((); img, "setSize:", crate::ffi::CGSize { width: 18.0, height: 18.0 } => crate::ffi::CGSize);
-                    msg!((); button, "setImage:", img => Id);
-                    msg!((); button, "setImagePosition:", 2isize => isize); // NSImageLeft
-                    HAS_IMAGE.store(true, Ordering::Release);
+                    msg!((); img, "setSize:", crate::ffi::CGSize { width: 38.0, height: 18.0 } => crate::ffi::CGSize);
+                    MENU_IMAGES[i].store(img, Ordering::Release);
                 }
             }
         }
