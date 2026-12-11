@@ -11,9 +11,8 @@ monitörün gösterdiği bilgisayara geçer.
 [English README](README.md) · [İndir](https://github.com/edaaoneerr/glide/releases/latest) · [Uyumluluk](docs/COMPATIBILITY.md) · [Katkı](CONTRIBUTING.md)
 
 <p>
-<img src="docs/media/panel-home-tr-light.png" width="260" alt="Panel: ana">
-<img src="docs/media/panel-monitors-tr-light.png" width="260" alt="Panel: monitörler">
-<img src="docs/media/panel-hotkeys-en-dark.png" width="260" alt="Panel: kısayollar">
+<img src="docs/media/panel-mac-dark.png" width="300" alt="Mac'te Glide paneli (koyu)">
+<img src="docs/media/panel-windows-light.png" width="300" alt="Windows'ta Glide paneli (açık)">
 </p>
 
 ## Synergy / Deskflow / Barrier'dan farkı ne?
