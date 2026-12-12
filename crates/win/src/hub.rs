@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 static OWN_SWITCH_AT: Mutex<Option<Instant>> = Mutex::new(None);
+static WAKE_AT: Mutex<Option<Instant>> = Mutex::new(None);
 static DETECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn note_own_switch() {
@@ -22,6 +23,19 @@ pub fn note_own_switch() {
 
 fn own_switch_elapsed() -> Duration {
     OWN_SWITCH_AT
+        .lock()
+        .unwrap()
+        .map(|t| t.elapsed())
+        .unwrap_or_else(|| Duration::from_secs(60))
+}
+
+fn note_wake() {
+    *WAKE_AT.lock().unwrap() = Some(Instant::now());
+    note_own_switch();
+}
+
+fn wake_elapsed() -> Duration {
+    WAKE_AT
         .lock()
         .unwrap()
         .map(|t| t.elapsed())
@@ -117,7 +131,10 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 display_change_at = Some((Instant::now(), prev_exp || explicit));
             }
             Some(Event::DetectSources) => detect_sources(&shared, true),
-            Some(Event::DisplaysWoke { by }) => woke_at = Some((Instant::now(), 0, by)),
+            Some(Event::DisplaysWoke { by }) => {
+                note_wake();
+                woke_at = Some((Instant::now(), 0, by));
+            }
             Some(Event::Suspending) => {
                 info!("system suspending: control -> Windows");
                 if shared.control() == Computer::Mac {
@@ -126,8 +143,9 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
             }
             Some(Event::Resumed) => {
                 info!("system resumed");
+                note_wake();
                 display_change_at = Some((Instant::now(), true));
-                *OWN_SWITCH_AT.lock().unwrap() = None;
+                woke_at = Some((Instant::now(), 0, Computer::Win));
             }
             Some(Event::ReloadConfig) => crate::reload_config(&shared),
             Some(Event::LocalClipboardRich(d)) => send_clip_rich(&shared, d),
@@ -152,6 +170,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 //    Mac is awake and connected (so auto-switching monitors with
                 //    a dark Mac cannot misreport).
                 if own_switch_elapsed() > Duration::from_secs(4)
+                    && wake_elapsed() > Duration::from_secs(12)
                     && shared.connected()
                     && !MAC_DARK.load(Ordering::Relaxed)
                 {
@@ -167,16 +186,17 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
         }
         pending_timeout(&shared);
         if let Some((t, stage, by)) = woke_at {
-            // Only when the Mac woke first (Windows' monitors may have jumped
-            // to it).  The Mac's own monitors follow its dark/light reports;
-            // DDC read-back is useless (ASUS reports the selected input).
+            // Monitors with automatic input selection can jump to either
+            // computer as displays wake from standby (at different speeds).
+            // Once wake-up settles, verify real inputs via safe standard DDC
+            // VCP 0x60, re-assert any monitor that jumped to the wrong input,
+            // and sync the model to hardware reality if a switch did not take.
             let _ = stage;
-            if t.elapsed() >= Duration::from_secs(4) {
+            if t.elapsed() >= Duration::from_secs(5) {
                 woke_at = None;
-                if by == Computer::Mac {
-                    reassert_sources(&shared, by);
-                    note_own_switch();
-                }
+                let sh = shared.clone();
+                let gen = SWITCH_GEN.load(Ordering::Relaxed);
+                std::thread::spawn(move || reconcile_after_wake(&sh, by, gen));
             }
         }
         if let Some(t) = mac_gone_at {
@@ -286,8 +306,10 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
             persist_aliases(shared, learned);
             let added: Vec<String> = new_keys.iter().filter(|k| !prev_keys.contains(k)).cloned().collect();
             let removed: Vec<String> = prev_keys.iter().filter(|k| !new_keys.contains(k)).cloned().collect();
+            let topo_changed = !added.is_empty() || !removed.is_empty();
             let inferred = if !prev_keys.is_empty()
                 && own_switch_elapsed() > Duration::from_secs(4)
+                && wake_elapsed() > Duration::from_secs(12)
                 && !MAC_DARK.load(Ordering::Relaxed)
             {
                 infer_mac_display_changes(shared, &added, &removed)
@@ -295,6 +317,15 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
                 false
             };
             if !inferred {
+                if topo_changed
+                    && !prev_keys.is_empty()
+                    && own_switch_elapsed() > Duration::from_secs(4)
+                    && wake_elapsed() > Duration::from_secs(12)
+                    && !MAC_DARK.load(Ordering::Relaxed)
+                    && shared.cfg.read().unwrap().detect.on_display_change
+                {
+                    detect_sources_async(shared);
+                }
                 send_visible(shared);
                 shared.input(InputCmd::Refresh);
                 shared.tray_refresh();
@@ -550,9 +581,10 @@ fn infer_win_display_changes(shared: &Arc<Shared>, added: &[String], removed: &[
                 w.sources[i] = Some(Computer::Mac);
                 changed = true;
             } else if added.iter().any(|k| glide_core::edid::key_matches(&id, k))
+                && w.display_of(Computer::Mac, i).is_none()
                 && w.sources[i] == Some(Computer::Mac)
             {
-                info!("{name}: appeared on Windows -> Windows (manual switch)");
+                info!("{name}: appeared on Windows while absent on Mac -> Windows (manual switch)");
                 w.sources[i] = Some(Computer::Win);
                 changed = true;
             }
@@ -580,9 +612,10 @@ fn infer_mac_display_changes(shared: &Arc<Shared>, added: &[String], removed: &[
             let id = w.monitors[i].id.clone();
             let name = w.monitors[i].name.clone();
             if added.iter().any(|k| glide_core::edid::key_matches(&id, k))
+                && w.display_of(Computer::Win, i).is_none()
                 && w.sources[i] == Some(Computer::Win)
             {
-                info!("{name}: appeared on Mac -> Mac (manual switch)");
+                info!("{name}: appeared on Mac while absent on Windows -> Mac (manual switch)");
                 w.sources[i] = Some(Computer::Mac);
                 changed = true;
             } else if removed.iter().any(|k| glide_core::edid::key_matches(&id, k))
@@ -794,6 +827,7 @@ pub fn park_mac_monitors(shared: &Arc<Shared>, remember: bool) {
 
 /// The Mac's displays are lit: switch parked / waiting monitors to it.
 fn unpark_mac_monitors(shared: &Arc<Shared>) {
+    note_wake();
     let names: Vec<String> = std::mem::take(&mut *PARKED.lock().unwrap());
     *PENDING_SINCE.lock().unwrap() = None;
     if names.is_empty() {
@@ -813,17 +847,20 @@ fn unpark_mac_monitors(shared: &Arc<Shared>) {
 
 /// One monitor goes back to the Mac after its displays lit up.  The monitor
 /// may itself be just waking from standby ([power] turned everything off):
-/// then DDC writes fail or are ignored for a second or two, and the winddc
-/// fallback even exits 0 without switching (2026-12-10 22:14:44Z).  The
-/// input can't be read back, so: retry until a write is accepted, then send
-/// the same input once more when the monitor has settled.  The model says
-/// Mac only once a write was accepted (until then the monitor really shows
-/// Windows, and the cursor may use it).
+/// then DDC writes fail or are silently ignored for a second or two while the
+/// monitor finishes initializing.  Verify via standard read-only DDC VCP 0x60
+/// after settling so the model never claims "Mac" when the monitor physically
+/// stayed on Windows (which would park a visible Windows cursor on it and trap
+/// the mouse).
 fn switch_back_to_mac(shared: &Arc<Shared>, mi: usize, gen: u32) {
     let still_wanted = |sh: &Arc<Shared>| {
         // The person moved monitors meanwhile, or the Mac left / went dark.
         SWITCH_GEN.load(Ordering::Relaxed) == gen && sh.connected() && !MAC_DARK.load(Ordering::Relaxed)
     };
+    // Give monitors waking from DPMS standby a moment before the first write.
+    if wake_elapsed() < Duration::from_millis(1200) {
+        std::thread::sleep(Duration::from_millis(1200));
+    }
     let t = Instant::now();
     let mut took = false;
     for attempt in 0..10 {
@@ -833,6 +870,7 @@ fn switch_back_to_mac(shared: &Arc<Shared>, mi: usize, gen: u32) {
         if !still_wanted(shared) {
             return;
         }
+        note_own_switch();
         match switch_one(shared, mi, Computer::Mac) {
             Ok(m) => {
                 info!("monitor {mi} -> Mac via {m} (attempt {}, {} ms)", attempt + 1, t.elapsed().as_millis());
@@ -863,12 +901,48 @@ fn switch_back_to_mac(shared: &Arc<Shared>, mi: usize, gen: u32) {
     send_visible(shared);
     shared.input(InputCmd::Refresh);
     shared.tray_refresh();
-    // Settled: send the same input once more (a no-op if it already took).
+    // Settled: verify with standard read-only DDC VCP 0x60 if supported.
     std::thread::sleep(Duration::from_millis(2500));
-    if still_wanted(shared) {
-        match switch_one(shared, mi, Computer::Mac) {
-            Ok(_) => info!("monitor {mi} -> Mac confirmed"),
-            Err(e) => warn!("monitor {mi} -> Mac confirm failed: {e}"),
+    if !still_wanted(shared) {
+        return;
+    }
+    match read_actual_source(shared, mi) {
+        Some(Computer::Mac) => {
+            info!("monitor {mi} -> Mac verified via DDC");
+        }
+        Some(Computer::Win) => {
+            warn!("monitor {mi} still reports Windows after wake switch; retrying -> Mac");
+            let mut confirmed = false;
+            for retry in 1..=2 {
+                if !still_wanted(shared) {
+                    return;
+                }
+                note_own_switch();
+                let _ = switch_one(shared, mi, Computer::Mac);
+                std::thread::sleep(Duration::from_millis(2000));
+                if read_actual_source(shared, mi) == Some(Computer::Mac) {
+                    info!("monitor {mi} -> Mac verified on retry {retry}");
+                    confirmed = true;
+                    break;
+                }
+            }
+            if !confirmed && still_wanted(shared) {
+                warn!("monitor {mi} stayed on Windows after retries; syncing model to Windows");
+                {
+                    let mut w = shared.world.lock().unwrap();
+                    if let Some(s) = w.sources.get_mut(mi) {
+                        *s = Some(Computer::Win);
+                    }
+                }
+                apply_external_source_changes(shared);
+            }
+        }
+        None => {
+            note_own_switch();
+            match switch_one(shared, mi, Computer::Mac) {
+                Ok(_) => info!("monitor {mi} -> Mac confirmed"),
+                Err(e) => warn!("monitor {mi} -> Mac confirm failed: {e}"),
+            }
         }
     }
 }
@@ -982,13 +1056,20 @@ fn pending_timeout(shared: &Arc<Shared>) {
     }
 }
 
-/// After the displays woke (input on `woke_by`): monitors with automatic
-/// input selection may have jumped to `woke_by`, whose picture came back
-/// first.  Switch the ones that should show the other computer back to it.
-/// If the Mac is not connected, its monitors are handed to Windows instead.
-fn reassert_sources(shared: &Arc<Shared>, woke_by: Computer) {
+/// After displays wake from standby, verify every monitor's actual hardware
+/// input using safe standard DDC VCP 0x60: re-assert any monitor that jumped
+/// to the wrong computer during wake, and if a monitor refuses to switch, sync
+/// the model to hardware reality so Glide never desyncs or traps the cursor.
+fn reconcile_after_wake(shared: &Arc<Shared>, woke_by: Computer, gen: u32) {
+    let still_ok = |sh: &Arc<Shared>| {
+        SWITCH_GEN.load(Ordering::Relaxed) == gen && !MAC_DARK.load(Ordering::Relaxed)
+    };
+    if !still_ok(shared) {
+        return;
+    }
     let connected = shared.connected();
-    let list: Vec<(usize, Computer)> = {
+    let mut disconnected_changed = false;
+    let targets: Vec<(usize, String, Computer)> = {
         let mut w = shared.world.lock().unwrap();
         let mut v = Vec::new();
         for i in 0..w.monitors.len() {
@@ -998,23 +1079,117 @@ fn reassert_sources(shared: &Arc<Shared>, woke_by: Computer) {
             match w.sources[i] {
                 Some(Computer::Mac) if !connected => {
                     w.sources[i] = Some(Computer::Win);
-                    v.push((i, Computer::Win));
+                    disconnected_changed = true;
+                    v.push((i, w.monitors[i].name.clone(), Computer::Win));
                 }
-                Some(c) if c != woke_by => v.push((i, c)),
-                _ => {}
+                Some(want) => v.push((i, w.monitors[i].name.clone(), want)),
+                None => {}
             }
         }
         v
     };
-    if list.is_empty() {
+    if disconnected_changed {
+        crate::save_state(shared);
+    }
+    let mut switched: Vec<(usize, String, Computer)> = Vec::new();
+    for (mi, name, want) in targets {
+        if !still_ok(shared) {
+            return;
+        }
+        match read_actual_source(shared, mi) {
+            Some(actual) if actual == want => {
+                // Already physically on the expected input: avoid unnecessary flicker.
+            }
+            Some(actual) => {
+                info!("wake reconcile: {name} is on {} (expected {}) -> re-asserting", actual.name(), want.name());
+                note_own_switch();
+                match switch_one(shared, mi, want) {
+                    Ok(m) => {
+                        info!("wake reconcile: {name} -> {} via {m}", want.name());
+                        switched.push((mi, name, want));
+                    }
+                    Err(e) => {
+                        warn!("wake reconcile: {name} -> {} failed ({e}); syncing model to {}", want.name(), actual.name());
+                        let mut w = shared.world.lock().unwrap();
+                        if let Some(s) = w.sources.get_mut(mi) {
+                            *s = Some(actual);
+                        }
+                        drop(w);
+                        apply_external_source_changes(shared);
+                    }
+                }
+            }
+            None => {
+                // Monitor does not answer standard VCP 0x60 read-back: preserve
+                // legacy wake re-assertion when the opposite computer woke first.
+                if want != woke_by {
+                    note_own_switch();
+                    let _ = switch_one(shared, mi, want);
+                }
+            }
+        }
+    }
+    if switched.is_empty() {
         return;
     }
-    info!("displays woke: inputs back to {:?}", list);
-    crate::save_state(shared);
-    switch_monitors(shared, list);
-    send_visible(shared);
-    shared.input(InputCmd::Refresh);
-    shared.tray_refresh();
+    std::thread::sleep(Duration::from_millis(2500));
+    if !still_ok(shared) {
+        return;
+    }
+    let mut model_changed = false;
+    for (mi, name, want) in switched {
+        if let Some(actual) = read_actual_source(shared, mi) {
+            if actual != want {
+                warn!("wake reconcile: {name} still on {} after re-assert; syncing model", actual.name());
+                let mut w = shared.world.lock().unwrap();
+                if let Some(s) = w.sources.get_mut(mi) {
+                    *s = Some(actual);
+                    model_changed = true;
+                }
+            }
+        }
+    }
+    if model_changed {
+        apply_external_source_changes(shared);
+    } else {
+        send_visible(shared);
+        shared.input(InputCmd::Refresh);
+        shared.tray_refresh();
+    }
+}
+
+/// Read a monitor's actual physical input via safe, read-only standard DDC/CI
+/// VCP 0x60 (dxva2).  Never touches raw NVAPI I2C on 0x50/0xF4.
+fn read_actual_source(shared: &Arc<Shared>, mi: usize) -> Option<Computer> {
+    let cfg = shared.cfg.read().unwrap().clone();
+    let mc = cfg.monitors.get(mi)?;
+    if mc.fixed.is_some() {
+        return None;
+    }
+    let active_on_win = shared
+        .world
+        .lock()
+        .unwrap()
+        .displays[Computer::Win.idx()]
+        .iter()
+        .any(|d| glide_core::edid::key_matches(&mc.id, &d.key));
+    if !active_on_win {
+        return None;
+    }
+    let d = shared
+        .win_displays
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|d| glide_core::edid::key_matches(&mc.id, &d.os.key))
+        .cloned()?;
+    let explicit_read = mc.read.as_ref().filter(|r| r.method == "ddc");
+    let derived = explicit_read.is_none().then(|| read_from_switches(mc)).flatten();
+    let std_fb = standard_read_from_cfg(&cfg, mi);
+    explicit_read
+        .or(derived.as_ref())
+        .or(std_fb.as_ref())
+        .and_then(|r| ddc::read_source(&d, r))
 }
 
 /// Standard DDC/CI read path from the switch codes when none is configured.
@@ -1105,8 +1280,11 @@ pub fn detect_sources_ext(shared: &Arc<Shared>, verbose: bool, mac_long_gone: bo
             updates.push((mc.name.clone(), c));
         }
     }
-    // Never overwrite a switch Glide itself just performed while DDC was in flight.
-    if !verbose && !mac_long_gone && own_switch_elapsed() <= Duration::from_secs(4) {
+    // Never overwrite a switch Glide itself just performed (or wake settle) while DDC was in flight.
+    if !verbose
+        && !mac_long_gone
+        && (own_switch_elapsed() <= Duration::from_secs(4) || wake_elapsed() <= Duration::from_secs(12))
+    {
         return;
     }
     let mut changed = false;
@@ -1543,6 +1721,7 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
             if asleep {
                 park_mac_monitors(shared, true);
             } else {
+                note_wake();
                 unpark_mac_monitors(shared);
             }
         }
