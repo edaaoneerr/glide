@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 static OWN_SWITCH_AT: Mutex<Option<Instant>> = Mutex::new(None);
 static WAKE_AT: Mutex<Option<Instant>> = Mutex::new(None);
 static DETECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Monitor indices currently being switched back to the Mac after wake.
+static SWITCHING_BACK: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 pub fn note_own_switch() {
     *OWN_SWITCH_AT.lock().unwrap() = Some(Instant::now());
@@ -192,7 +194,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
             // VCP 0x60, re-assert any monitor that jumped to the wrong input,
             // and sync the model to hardware reality if a switch did not take.
             let _ = stage;
-            if t.elapsed() >= Duration::from_secs(5) {
+            if t.elapsed() >= Duration::from_secs(7) {
                 woke_at = None;
                 let sh = shared.clone();
                 let gen = SWITCH_GEN.load(Ordering::Relaxed);
@@ -845,22 +847,38 @@ fn unpark_mac_monitors(shared: &Arc<Shared>) {
     }
 }
 
+struct SwitchBackGuard(usize);
+impl Drop for SwitchBackGuard {
+    fn drop(&mut self) {
+        SWITCHING_BACK.lock().unwrap().retain(|&x| x != self.0);
+    }
+}
+
 /// One monitor goes back to the Mac after its displays lit up.  The monitor
 /// may itself be just waking from standby ([power] turned everything off):
-/// then DDC writes fail or are silently ignored for a second or two while the
-/// monitor finishes initializing.  Verify via standard read-only DDC VCP 0x60
-/// after settling so the model never claims "Mac" when the monitor physically
-/// stayed on Windows (which would park a visible Windows cursor on it and trap
-/// the mouse).
+///
+/// 1. Early DDC writes fail while the panel is initializing, and the `winddc`
+///    command fallback exits 0 even when it did nothing — so prefer native
+///    `ddc`/`nvapi` during wake retries instead of treating `command` exit 0
+///    as success.
+/// 2. Monitors like ASUS VG27A auto-switch to Windows HDMI on wake while
+///    leaving their internal VCP 0x60 register at the old Mac code (15); a
+///    plain `VCP 0x60 = 15` write is then ignored as a no-op!  Bouncing
+///    `Win -> 600 ms -> Mac` forces the monitor firmware to re-select Mac.
 fn switch_back_to_mac(shared: &Arc<Shared>, mi: usize, gen: u32) {
+    SWITCHING_BACK.lock().unwrap().push(mi);
+    let _guard = SwitchBackGuard(mi);
     let still_wanted = |sh: &Arc<Shared>| {
         // The person moved monitors meanwhile, or the Mac left / went dark.
         SWITCH_GEN.load(Ordering::Relaxed) == gen && sh.connected() && !MAC_DARK.load(Ordering::Relaxed)
     };
-    // Give monitors waking from DPMS standby a moment before the first write.
-    if wake_elapsed() < Duration::from_millis(1200) {
-        std::thread::sleep(Duration::from_millis(1200));
+    // Give monitors waking from DPMS standby and Windows' HDMI handshake time
+    // to finish before sending DDC commands.
+    let min_wait = Duration::from_millis(2500);
+    if let Some(rem) = min_wait.checked_sub(wake_elapsed()) {
+        std::thread::sleep(rem);
     }
+    let need_bounce = uses_standard_ddc(shared, mi, Computer::Mac) && uses_standard_ddc(shared, mi, Computer::Win);
     let t = Instant::now();
     let mut took = false;
     for attempt in 0..10 {
@@ -871,13 +889,38 @@ fn switch_back_to_mac(shared: &Arc<Shared>, mi: usize, gen: u32) {
             return;
         }
         note_own_switch();
-        match switch_one(shared, mi, Computer::Mac) {
-            Ok(m) => {
-                info!("monitor {mi} -> Mac via {m} (attempt {}, {} ms)", attempt + 1, t.elapsed().as_millis());
-                took = true;
-                break;
+        if need_bounce {
+            match switch_one_native(shared, mi, Computer::Win) {
+                Ok(_) => {
+                    std::thread::sleep(Duration::from_millis(600));
+                    if !still_wanted(shared) {
+                        return;
+                    }
+                    note_own_switch();
+                    match switch_one_native(shared, mi, Computer::Mac) {
+                        Ok(m) => {
+                            info!(
+                                "monitor {mi} -> Mac via {m} (wake bounce, attempt {}, {} ms)",
+                                attempt + 1,
+                                t.elapsed().as_millis()
+                            );
+                            took = true;
+                            break;
+                        }
+                        Err(e) => warn!("monitor {mi} -> Mac (after bounce) attempt {} failed: {e}", attempt + 1),
+                    }
+                }
+                Err(e) => warn!("monitor {mi} wake bounce (Win) attempt {} failed: {e}", attempt + 1),
             }
-            Err(e) => warn!("monitor {mi} -> Mac attempt {} failed: {e}", attempt + 1),
+        } else {
+            match switch_one_native(shared, mi, Computer::Mac) {
+                Ok(m) => {
+                    info!("monitor {mi} -> Mac via {m} (attempt {}, {} ms)", attempt + 1, t.elapsed().as_millis());
+                    took = true;
+                    break;
+                }
+                Err(e) => warn!("monitor {mi} -> Mac attempt {} failed: {e}", attempt + 1),
+            }
         }
     }
     if !took {
@@ -918,7 +961,11 @@ fn switch_back_to_mac(shared: &Arc<Shared>, mi: usize, gen: u32) {
                     return;
                 }
                 note_own_switch();
-                let _ = switch_one(shared, mi, Computer::Mac);
+                if need_bounce {
+                    let _ = switch_one_native(shared, mi, Computer::Win);
+                    std::thread::sleep(Duration::from_millis(600));
+                }
+                let _ = switch_one_native(shared, mi, Computer::Mac);
                 std::thread::sleep(Duration::from_millis(2000));
                 if read_actual_source(shared, mi) == Some(Computer::Mac) {
                     info!("monitor {mi} -> Mac verified on retry {retry}");
@@ -938,12 +985,49 @@ fn switch_back_to_mac(shared: &Arc<Shared>, mi: usize, gen: u32) {
             }
         }
         None => {
-            note_own_switch();
-            match switch_one(shared, mi, Computer::Mac) {
-                Ok(_) => info!("monitor {mi} -> Mac confirmed"),
-                Err(e) => warn!("monitor {mi} -> Mac confirm failed: {e}"),
+            if !need_bounce {
+                note_own_switch();
+                match switch_one_native(shared, mi, Computer::Mac) {
+                    Ok(_) => info!("monitor {mi} -> Mac confirmed"),
+                    Err(e) => warn!("monitor {mi} -> Mac confirm failed: {e}"),
+                }
             }
         }
+    }
+}
+
+/// True if this monitor's switch to `to` uses standard DDC/CI (`VCP 0x60`).
+fn uses_standard_ddc(shared: &Arc<Shared>, mi: usize, to: Computer) -> bool {
+    let Some(mon) = shared.world.lock().unwrap().monitors.get(mi).cloned() else { return false };
+    let cfg = shared.cfg.read().unwrap();
+    let Some(mc) = cfg.monitors.iter().find(|m| m.name == mon.name) else { return false };
+    mc.switches.iter().any(|s| Computer::parse(&s.to) == Some(to) && s.method == "ddc")
+}
+
+/// Switch one monitor using only native DDC/NVAPI methods when configured
+/// (avoiding external `command` fallbacks like `winddc.exe` that exit 0 even
+/// when a waking monitor ignored the DDC write).
+fn switch_one_native(shared: &Arc<Shared>, mi: usize, to: Computer) -> Result<String, String> {
+    let mon = shared.world.lock().unwrap().monitors.get(mi).cloned().ok_or("no such monitor")?;
+    let mc = shared.cfg.read().unwrap().monitors.iter().find(|m| m.name == mon.name).cloned().ok_or("not configured")?;
+    let d = shared
+        .win_displays
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|d| glide_core::edid::key_matches(&mon.id, &d.os.key))
+        .cloned()
+        .ok_or_else(|| format!("{} not found on Windows", mon.name))?;
+    let native: Vec<_> = mc
+        .switches
+        .iter()
+        .filter(|s| Computer::parse(&s.to) == Some(to) && s.method != "command")
+        .collect();
+    if !native.is_empty() {
+        ddc::switch(&d, &native)
+    } else {
+        let methods: Vec<_> = mc.switches.iter().filter(|s| Computer::parse(&s.to) == Some(to)).collect();
+        ddc::switch(&d, &methods)
     }
 }
 
@@ -1095,6 +1179,9 @@ fn reconcile_after_wake(shared: &Arc<Shared>, woke_by: Computer, gen: u32) {
     for (mi, name, want) in targets {
         if !still_ok(shared) {
             return;
+        }
+        if SWITCHING_BACK.lock().unwrap().contains(&mi) {
+            continue;
         }
         match read_actual_source(shared, mi) {
             Some(actual) if actual == want => {

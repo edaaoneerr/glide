@@ -13,9 +13,13 @@ use crate::displays::WinDisplay;
 use glide_core::config::{ReadCfg, SwitchCfg};
 use glide_core::{info, warn};
 use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use windows_sys::Win32::Devices::Display::*;
+
+/// Serialize DDC/CI and NVAPI I2C transactions so concurrent wake/reconcile
+/// threads never collide on the GPU I2C bus.
+static DDC_IO: Mutex<()> = Mutex::new(());
 
 // ---------------------------------------------------------------- dxva2 ----
 
@@ -97,6 +101,7 @@ pub struct Probe {
 static PROBES: std::sync::Mutex<Vec<(String, Probe)>> = std::sync::Mutex::new(Vec::new());
 
 pub fn probe(d: &WinDisplay) -> Probe {
+    let _g = DDC_IO.lock().unwrap();
     let p = Probe {
         current: ddc_get(d, 0x60),
         inputs: capabilities(d).map(|c| glide_core::config::parse_input_caps(&c)).unwrap_or_default(),
@@ -348,6 +353,7 @@ fn split_cmdline(s: &str) -> (String, Vec<String>) {
 
 /// Try each configured method in order until one succeeds.
 pub fn switch(d: &WinDisplay, methods: &[&SwitchCfg]) -> Result<String, String> {
+    let _g = DDC_IO.lock().unwrap();
     let mut errs = Vec::new();
     for m in methods {
         let r = match m.method.as_str() {
@@ -372,6 +378,7 @@ pub fn switch(d: &WinDisplay, methods: &[&SwitchCfg]) -> Result<String, String> 
 
 pub fn read_source(d: &WinDisplay, r: &ReadCfg) -> Option<glide_core::layout::Computer> {
     use glide_core::layout::Computer;
+    let _g = DDC_IO.lock().unwrap();
     let v = match r.method.as_str() {
         "ddc" => ddc_get(d, r.vcp)?,
         "nvapi" => nvapi_get(d, r.vcp, r.source_addr)?,
