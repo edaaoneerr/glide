@@ -338,8 +338,8 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
             match v["cmd"].as_str() {
                 Some("ready") => {
                     MAC_PANEL.store(true, Ordering::Relaxed);
-                    crate::audio::list_inputs_async(&shared);
-                    detect_sources_on_panel_open(&shared);
+                    crate::audio::list_inputs_async(shared);
+                    detect_sources_on_panel_open(shared);
                 }
                 Some("closed") => {
                     MAC_PANEL.store(false, Ordering::Relaxed);
@@ -436,7 +436,8 @@ fn persist_aliases(shared: &Arc<Shared>, learned: Vec<(usize, String)>) {
         learned.iter().map(|(i, _)| w.monitors[*i].name.clone()).collect()
     };
     {
-        let mut cfg = shared.cfg.write().unwrap();
+        let mut guard = shared.cfg.write().unwrap();
+        let cfg = &mut *guard;
         for ((_, id), name) in learned.iter().zip(&names) {
             if let Some(m) = cfg.monitors.iter_mut().find(|m| &m.name == name) {
                 let was_primary = !cfg.mac.primary.trim().is_empty()
@@ -1481,8 +1482,8 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
         "mon_primary" => {
             let Some(i) = v["mon"].as_u64() else { return };
             edit_cfg(shared, |c| {
-                let m = c.monitors.get(i as usize).ok_or("no such monitor")?;
-                c.mac.primary = m.id.clone();
+                let id = c.monitors.get(i as usize).ok_or("no such monitor")?.id.clone();
+                c.mac.primary = id;
                 Ok(())
             });
             crate::arrange::after_switch(shared);
