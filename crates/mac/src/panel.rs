@@ -5,12 +5,14 @@
 
 use crate::agent;
 use crate::ffi::*;
+use glide_core::layout::Rect;
 use glide_core::proto::AgentMsg;
 use glide_core::{info, warn};
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 const HTML: &str = include_str!("../../../packaging/ui/panel.html");
 const W: f64 = 360.0;
@@ -30,9 +32,108 @@ static MIC_NOTE: Mutex<Option<String>> = Mutex::new(None);
 /// Driver installation progress for the panel: {step, total} | {done} | {error}.
 static MIC_INSTALL: Mutex<serde_json::Value> = Mutex::new(serde_json::Value::Null);
 static MANUAL_ERR: Mutex<Option<String>> = Mutex::new(None);
+/// Panel and menu-bar button bounds in Quartz (top-left) coordinates so
+/// injected clicks on our own status item/panel never deadlock WindowServer
+/// and outside clicks dismiss the non-activating panel cleanly.
+static PANEL_RECT: Mutex<Option<Rect>> = Mutex::new(None);
+static STATUS_RECT: Mutex<Option<Rect>> = Mutex::new(None);
+static OPENED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+static STATUS_CLICK_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 pub fn is_open() -> bool {
     OPEN.load(Ordering::Relaxed)
+}
+
+unsafe fn ns_to_cg(r: CGRect) -> Rect {
+    let main_h = CGDisplayBounds(CGMainDisplayID()).size.height;
+    Rect {
+        x: r.origin.x,
+        y: main_h - (r.origin.y + r.size.height),
+        w: r.size.width,
+        h: r.size.height,
+    }
+}
+
+/// Cache the status bar button's screen rectangle (main thread).
+pub unsafe fn update_status_rect(status_item: Id) {
+    if status_item.is_null() {
+        return;
+    }
+    let button = msg!(Id; status_item, "button");
+    if button.is_null() {
+        return;
+    }
+    let bw = msg!(Id; button, "window");
+    if bw.is_null() {
+        return;
+    }
+    let f = msg_rect(bw, "frame");
+    if f.size.width > 0.0 && f.size.height > 0.0 {
+        *STATUS_RECT.lock().unwrap() = Some(ns_to_cg(f));
+    }
+}
+
+pub fn point_in_panel(x: f64, y: f64) -> bool {
+    is_open()
+        && PANEL_RECT
+            .try_lock()
+            .ok()
+            .and_then(|r| *r)
+            .map_or(false, |r| r.contains(x, y))
+}
+
+pub fn point_in_status_button(x: f64, y: f64) -> bool {
+    STATUS_RECT
+        .try_lock()
+        .ok()
+        .and_then(|r| *r)
+        .map_or(false, |r| r.contains(x, y))
+}
+
+/// Called from `status_clicked:` so an outside-click dismiss queued on the
+/// same mouse-down does not race with a toggle on a secondary display.
+pub fn note_status_click() {
+    *STATUS_CLICK_AT.lock().unwrap() = Some(Instant::now());
+}
+
+/// Called from the listen-only event tap on any global mouse down: dismiss
+/// the non-activating panel when the user clicks outside it.
+pub fn on_global_mouse_down(x: f64, y: f64) {
+    if !is_open() {
+        return;
+    }
+    if OPENED_AT
+        .try_lock()
+        .ok()
+        .and_then(|t| *t)
+        .map_or(false, |t| t.elapsed() < Duration::from_millis(200))
+    {
+        return;
+    }
+    if point_in_panel(x, y) || point_in_status_button(x, y) {
+        return;
+    }
+    on_main(Box::new(|| unsafe {
+        let recent_status = STATUS_CLICK_AT
+            .lock()
+            .unwrap()
+            .map_or(false, |t| t.elapsed() < Duration::from_millis(150));
+        if !recent_status {
+            hide();
+        }
+    }));
+}
+
+/// Toggle the panel from any thread (used when Windows' mouse clicks our own
+/// menu bar icon so we bypass CGEventPost -> NSStatusBarButton entirely).
+pub fn toggle_from_status_item() {
+    note_status_click();
+    on_main(Box::new(|| unsafe {
+        let item = crate::ui::status_item();
+        if !item.is_null() {
+            toggle(item);
+        }
+    }));
 }
 
 unsafe fn handler() -> Id {
@@ -58,19 +159,27 @@ extern "C" fn can_become_key(_this: Id, _cmd: Sel) -> bool {
     true
 }
 
+extern "C" fn can_become_main(_this: Id, _cmd: Sel) -> bool {
+    false
+}
+
 unsafe fn panel() -> Id {
     let p = PANEL.load(Ordering::Acquire);
     if !p.is_null() {
         return p;
     }
-    // NSPanel subclass that can take keyboard focus while borderless.
+    // Non-activating NSPanel subclass that can take keyboard focus while
+    // borderless without activating Glide.app (activating Glide.app while it
+    // injects CGEventPost freezes Windows-mouse interaction on macOS).
     let cls = objc_allocateClassPair(class("NSPanel"), c"GlidePanel".as_ptr(), 0);
     class_addMethod(cls, sel("canBecomeKeyWindow"), can_become_key as *const c_void, c"c@:".as_ptr());
+    class_addMethod(cls, sel("canBecomeMainWindow"), can_become_main as *const c_void, c"c@:".as_ptr());
     objc_registerClassPair(cls);
     let rect = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: W, height: H } };
     let style: usize = 1 << 7; // borderless | non-activating panel
     let p = msg!(Id; msg!(Id; cls, "alloc"), "initWithContentRect:styleMask:backing:defer:",
         rect => CGRect, style => usize, 2usize => usize, false => bool);
+    msg!((); p, "setFloatingPanel:", true => bool);
     msg!((); p, "setOpaque:", false => bool);
     msg!((); p, "setBackgroundColor:", msg!(Id; class("NSColor"), "clearColor") => Id);
     msg!((); p, "setHasShadow:", true => bool);
@@ -120,15 +229,24 @@ unsafe fn ensure_web() -> Id {
 
 /// Status item clicked: toggle the panel under it.
 pub unsafe fn toggle(status_item: Id) {
+    let button = msg!(Id; status_item, "button");
+    if !button.is_null() {
+        msg!((); button, "highlight:", false => bool);
+    }
     if is_open() {
         hide();
         return;
     }
     let p = panel();
     ensure_web();
-    let button = msg!(Id; status_item, "button");
-    let bw = msg!(Id; button, "window");
+    let bw = if button.is_null() { null_mut() } else { msg!(Id; button, "window") };
+    if bw.is_null() {
+        return;
+    }
     let f = msg_rect(bw, "frame");
+    if f.size.width > 0.0 && f.size.height > 0.0 {
+        *STATUS_RECT.lock().unwrap() = Some(ns_to_cg(f));
+    }
     let screen = msg!(Id; bw, "screen");
     let vis = if screen.is_null() { f } else { msg_rect(screen, "visibleFrame") };
     let h = H.min(vis.size.height - 16.0);
@@ -136,10 +254,12 @@ pub unsafe fn toggle(status_item: Id) {
     let y = f.origin.y - h - 6.0;
     let frame = CGRect { origin: CGPoint { x, y }, size: CGSize { width: W, height: h } };
     msg!((); p, "setFrame:display:", frame => CGRect, true => bool);
+    *PANEL_RECT.lock().unwrap() = Some(ns_to_cg(frame));
+    *OPENED_AT.lock().unwrap() = Some(Instant::now());
     OPEN.store(true, Ordering::Relaxed);
     CLOSE_GEN.fetch_add(1, Ordering::Relaxed);
-    let app = msg!(Id; class("NSApplication"), "sharedApplication");
-    msg!((); app, "activateIgnoringOtherApps:", true => bool);
+    // Keep Glide.app non-activating: activating our own process while
+    // CGEventPost injects Windows' mouse stalls/freezes synthetic input on macOS.
     msg!((); p, "makeKeyAndOrderFront:", null_mut::<c_void>() => Id);
     agent::send(AgentMsg::UiCommand { json: r#"{"cmd":"ready"}"#.into() });
     render();
@@ -151,6 +271,7 @@ pub unsafe fn hide() {
     }
     crate::audio::test_stop();
     OPEN.store(false, Ordering::Relaxed);
+    *PANEL_RECT.lock().unwrap() = None;
     let p = PANEL.load(Ordering::Acquire);
     if !p.is_null() {
         msg!((); p, "orderOut:", null_mut::<c_void>() => Id);

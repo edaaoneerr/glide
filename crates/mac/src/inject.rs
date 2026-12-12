@@ -107,6 +107,8 @@ pub struct Injector {
     pos: CGPoint,
     last_post: Instant,
     buttons: u8,
+    swallow_up: u8,
+    event_num: i64,
     keys: HashSet<u16>,
     mods: HashSet<u16>,
     caps: bool,
@@ -164,6 +166,8 @@ impl Injector {
             pos: now_pos(),
             last_post: Instant::now() - Duration::from_secs(1),
             buttons: 0,
+            swallow_up: 0,
+            event_num: 0,
             keys: HashSet::new(),
             mods: HashSet::new(),
             caps: false,
@@ -223,7 +227,14 @@ impl Injector {
         }
         // Our own events must not count as the Mac's own mouse (reverse.rs).
         CGEventSetIntegerValueField(e, kCGEventSourceUserData, crate::reverse::MAGIC);
-        CGEventPost(kCGHIDEventTap, e);
+        // When interacting with Glide's own open panel, post at the session tap
+        // so macOS WindowServer does not stall on self-targeted HID injection.
+        let tap = if crate::panel::point_in_panel(self.pos.x, self.pos.y) {
+            kCGSessionEventTap
+        } else {
+            kCGHIDEventTap
+        };
+        CGEventPost(tap, e);
         CFRelease(e as _);
     }
 
@@ -235,6 +246,8 @@ impl Injector {
         self.mods.clear();
         self.keys.clear();
         self.buttons = 0;
+        self.swallow_up = 0;
+        crate::ui::refresh_status_rect();
         let (x, y) = self.clamp_visible(x, y);
         self.pos = CGPoint { x, y };
         unsafe {
@@ -381,6 +394,9 @@ impl Injector {
         };
         unsafe {
             let e = CGEventCreateMouseEvent(self.src, ty, self.pos, btn);
+            if self.buttons != 0 {
+                CGEventSetIntegerValueField(e, kCGMouseEventNumber, self.event_num);
+            }
             CGEventSetIntegerValueField(e, kCGMouseEventDeltaX, dx.round() as i64);
             CGEventSetIntegerValueField(e, kCGMouseEventDeltaY, dy.round() as i64);
             CGEventSetFlags(e, self.flags());
@@ -394,8 +410,24 @@ impl Injector {
             return;
         }
         let bit = 1u8 << (b - 1);
+        // Clicking Glide's own menu bar icon via CGEventPost can deadlock
+        // AppKit's status-item tracking loop; handle our own icon directly.
+        if down && (b == 1 || b == 2) && crate::panel::point_in_status_button(self.pos.x, self.pos.y) {
+            self.swallow_up |= bit;
+            if b == 1 {
+                crate::panel::toggle_from_status_item();
+            } else {
+                crate::ui::popup_status_menu();
+            }
+            return;
+        }
+        if !down && self.swallow_up & bit != 0 {
+            self.swallow_up &= !bit;
+            return;
+        }
         if down {
             self.buttons |= bit;
+            self.event_num = self.event_num.wrapping_add(1);
         } else if self.buttons & bit == 0 {
             return; // never send an up without a down
         } else {
@@ -417,6 +449,7 @@ impl Injector {
         }
         unsafe {
             let e = CGEventCreateMouseEvent(self.src, ty, self.pos, cgb);
+            CGEventSetIntegerValueField(e, kCGMouseEventNumber, self.event_num);
             CGEventSetIntegerValueField(e, kCGMouseEventButtonNumber, cgb as i64);
             CGEventSetIntegerValueField(e, kCGMouseEventClickState, self.click.1);
             CGEventSetFlags(e, self.flags());
@@ -568,6 +601,7 @@ impl Injector {
         self.keys.clear();
         self.mods.clear();
         self.buttons = 0;
+        self.swallow_up = 0;
         self.active = was;
     }
 

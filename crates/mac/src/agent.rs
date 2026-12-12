@@ -121,6 +121,7 @@ pub fn refresh_displays_only(send_now: bool) {
         inj.repark();
     }
     update_confine();
+    crate::ui::refresh_status_rect();
     if send_now {
         send(AgentMsg::Displays { displays: ds });
     }
