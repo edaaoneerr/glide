@@ -139,6 +139,14 @@ fn now_pos() -> CGPoint {
 impl Injector {
     pub fn new(opts: MacOpts, input: &Input, sink: Box<dyn Fn(AgentMsg) + Send>) -> Injector {
         let src = unsafe {
+            // Also disable the 250 ms post-warp local-event suppression on the
+            // combined session state (used by CGWarpMouseCursorPosition) so
+            // Bluetooth mice / trackpads never freeze at screen edges.
+            let combined = CGEventSourceCreate(0); // kCGEventSourceStateCombinedSessionState
+            if !combined.is_null() {
+                CGEventSourceSetLocalEventsSuppressionInterval(combined, 0.0);
+                CFRelease(combined as _);
+            }
             let s = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
             CGEventSourceSetLocalEventsSuppressionInterval(s, 0.0);
             s
@@ -250,6 +258,14 @@ impl Injector {
     /// After a layout change while Windows has control: macOS moves a
     /// cursor whose display disappeared to the edge of the nearest remaining
     /// one (the half cursor at the ASUS edge).  Put it away again.
+    /// Resync tracked cursor coordinates with macOS after a display layout
+    /// reconfiguration (e.g. primary display origin shift).
+    pub fn sync_pos(&mut self) {
+        let p = now_pos();
+        let (x, y) = self.clamp_visible(p.x, p.y);
+        self.pos = CGPoint { x, y };
+    }
+
     pub fn repark(&mut self) {
         if self.active || !PARKED.load(std::sync::atomic::Ordering::Relaxed) {
             return;

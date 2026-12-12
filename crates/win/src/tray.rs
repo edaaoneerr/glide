@@ -122,6 +122,62 @@ unsafe fn make_icon(color: u32, dot: bool) -> HICON {
     icon
 }
 
+mod devnotify {
+    use windows_sys::Win32::Foundation::HWND;
+
+    #[repr(C)]
+    pub struct DevBroadcastHdr {
+        pub dbch_size: u32,
+        pub dbch_devicetype: u32,
+        pub dbch_reserved: u32,
+    }
+
+    #[repr(C)]
+    struct DevBroadcastDeviceInterfaceW {
+        dbcc_size: u32,
+        dbcc_devicetype: u32,
+        dbcc_reserved: u32,
+        dbcc_classguid: [u8; 16],
+        dbcc_name: [u16; 1],
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterDeviceNotificationW(
+            hrecipient: HWND,
+            notificationfilter: *const std::ffi::c_void,
+            flags: u32,
+        ) -> *mut std::ffi::c_void;
+    }
+
+    /// Subscribe specifically to monitor arrival/removal events
+    /// (`GUID_DEVINTERFACE_MONITOR = {E6F07B5F-EE97-4A90-B076-33F57BF4EAA7}`),
+    /// so manual OSD input switches fire an immediate event distinct from USB
+    /// device plug/unplug notifications.
+    pub unsafe fn register_monitors(hwnd: HWND) -> bool {
+        let guid: [u8; 16] = [
+            0x5F, 0x7B, 0xF0, 0xE6, // 0xE6F07B5F LE
+            0x97, 0xEE,             // 0xEE97 LE
+            0x90, 0x4A,             // 0x4A90 LE
+            0xB0, 0x76, 0x33, 0xF5, 0x7B, 0xF4, 0xEA, 0xA7,
+        ];
+        let filter = DevBroadcastDeviceInterfaceW {
+            dbcc_size: std::mem::size_of::<DevBroadcastDeviceInterfaceW>() as u32,
+            dbcc_devicetype: 5, // DBT_DEVTYP_DEVICEINTERFACE
+            dbcc_reserved: 0,
+            dbcc_classguid: guid,
+            dbcc_name: [0],
+        };
+        !RegisterDeviceNotificationW(hwnd, &filter as *const _ as *const std::ffi::c_void, 0).is_null()
+    }
+}
+
+unsafe fn register_monitor_notifications(hwnd: HWND) {
+    if !devnotify::register_monitors(hwnd) {
+        warn!("RegisterDeviceNotificationW(monitor) failed");
+    }
+}
+
 pub fn run(shared: Arc<Shared>) {
     let _ = SHARED.set(shared.clone());
     unsafe {
@@ -133,6 +189,7 @@ pub fn run(shared: Arc<Shared>) {
         let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst, lpszClassName: cls.as_ptr(), ..std::mem::zeroed() };
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(0, cls.as_ptr(), wide("Glide tray").as_ptr(), WS_OVERLAPPED, 0, 0, 0, 0, null_mut(), null_mut(), hinst, null());
+        register_monitor_notifications(hwnd);
         TASKBAR_CREATED = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         shared.tray_hwnd.store(hwnd as isize, Ordering::Release);
         add_icon(hwnd);
@@ -355,15 +412,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_DISPLAYCHANGE => {
             if let Some(sh) = sh {
-                sh.event(Event::DisplaysChanged);
+                sh.event(Event::DisplaysChanged { explicit: true });
             }
             0
         }
         WM_DEVICECHANGE => {
-            if wp == 0x0007 {
-                // DBT_DEVNODES_CHANGED: monitor hotplug often arrives this way
+            // DBT_DEVICEARRIVAL (0x8000) / DBT_DEVICEREMOVECOMPLETE (0x8004)
+            // for our GUID_DEVINTERFACE_MONITOR subscription = definite monitor
+            // hotplug / input switch event.  DBT_DEVNODES_CHANGED (0x0007) also
+            // fires for USB/Bluetooth devices, so treat it as non-explicit.
+            if (wp == 0x8000 || wp == 0x8004) && lp != 0 {
+                let hdr = &*(lp as *const devnotify::DevBroadcastHdr);
+                if hdr.dbch_devicetype == 5 {
+                    if let Some(sh) = sh {
+                        sh.event(Event::DisplaysChanged { explicit: true });
+                    }
+                }
+            } else if wp == 0x0007 {
                 if let Some(sh) = sh {
-                    sh.event(Event::DisplaysChanged);
+                    sh.event(Event::DisplaysChanged { explicit: false });
                 }
             }
             1

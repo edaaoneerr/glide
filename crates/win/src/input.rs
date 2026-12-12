@@ -94,6 +94,8 @@ struct State {
     // reverse mode (Mac's own devices drive Windows)
     reverse: bool,
     rev_pos: (f64, f64),
+    rev_last_inject: Instant,
+    rev_speed: f64,
     rev_buttons: u8,
     rev_keys: HashSet<u16>,
 }
@@ -198,6 +200,8 @@ pub fn run(shared: Arc<Shared>) {
                 last_edge_log: Instant::now(),
                 reverse: false,
                 rev_pos: (0.0, 0.0),
+                rev_last_inject: Instant::now() - Duration::from_secs(1),
+                rev_speed: if cfg.input.mac_input_speed > 0.0 { cfg.input.mac_input_speed } else { 1.0 },
                 rev_buttons: 0,
                 rev_keys: HashSet::new(),
             })
@@ -299,6 +303,8 @@ fn refresh(s: &mut State) {
             .collect();
         s.exits = w.has_exits(Computer::Win);
     }
+    let rev_sp = shared.cfg.read().unwrap().input.mac_input_speed;
+    s.rev_speed = if rev_sp > 0.0 { rev_sp } else { 1.0 };
     let b = shared.bindings.read().unwrap();
     s.bindings = b
         .iter()
@@ -961,7 +967,9 @@ fn local_edge(s: &mut State, display: &str, x: f64, y: f64, dir: Dir) {
     if s.reverse {
         return;
     }
-    // The Mac's own mouse/keyboard always cross to Windows (no setting).
+    if !s.shared.cfg.read().unwrap().input.mac_input_to_windows {
+        return;
+    }
     let route = s.shared.world.lock().unwrap().route(Computer::Mac, display, x, y, dir);
     let Route::Switch { to: Computer::Win, x, y, .. } = route else {
         if let Route::Warp { x, y } = route {
@@ -978,6 +986,7 @@ fn local_edge(s: &mut State, display: &str, x: f64, y: f64, dir: Dir) {
     }
     s.reverse = true;
     s.rev_pos = (x, y);
+    s.rev_last_inject = Instant::now();
     s.rev_buttons = 0;
     s.rev_keys.clear();
     update_raw(s); // to notice the Windows mouse taking over
@@ -1029,13 +1038,16 @@ unsafe fn inject_abs(x: f64, y: f64) {
 }
 
 fn rev_move(s: &mut State, dx: f64, dy: f64) {
-    let speed = s.shared.cfg.read().unwrap().input.mac_input_speed;
-    let speed = if speed > 0.0 { speed } else { 1.0 };
-    // Something else moved the cursor (layout refresh, an app): follow it.
-    let mut p = POINT { x: 0, y: 0 };
-    unsafe { GetCursorPos(&mut p) };
-    if (p.x as f64 - s.rev_pos.0).abs() > 1.5 || (p.y as f64 - s.rev_pos.1).abs() > 1.5 {
-        s.rev_pos = (p.x as f64, p.y as f64);
+    let speed = s.rev_speed;
+    // Only resync from GetCursorPos after idle (>120 ms): SendInput is
+    // asynchronous, so reading GetCursorPos during active motion returns the
+    // previous position and causes severe rubber-banding / backward snapping.
+    if s.rev_last_inject.elapsed() > Duration::from_millis(120) {
+        let mut p = POINT { x: 0, y: 0 };
+        unsafe { GetCursorPos(&mut p) };
+        if (p.x as f64 - s.rev_pos.0).abs() > 1.5 || (p.y as f64 - s.rev_pos.1).abs() > 1.5 {
+            s.rev_pos = (p.x as f64, p.y as f64);
+        }
     }
     let (ox, oy) = s.rev_pos;
     let (dx, dy) = (dx * speed, dy * speed);
@@ -1077,6 +1089,7 @@ fn rev_move(s: &mut State, dx: f64, dy: f64) {
         }
     }
     s.rev_pos = (x, y);
+    s.rev_last_inject = Instant::now();
     unsafe { inject_abs(x, y) };
     let Some((dir, _)) = edge else { return };
     if s.rev_buttons != 0 {

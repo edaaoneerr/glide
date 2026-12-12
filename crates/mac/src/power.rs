@@ -42,7 +42,7 @@ pub fn watch_displays() {
         .spawn(|| loop {
             std::thread::sleep(Duration::from_secs(1));
             let asleep = displays_asleep() as u8;
-            if REPORTED.load(Ordering::Relaxed) != asleep && agent::get().writer.lock().unwrap().is_some() {
+            if REPORTED.load(Ordering::Relaxed) != asleep && agent::is_connected() {
                 REPORTED.store(asleep, Ordering::Relaxed);
                 info!("power: displays {}", if asleep == 1 { "asleep" } else { "awake" });
                 agent::send(AgentMsg::UiCommand { json: format!(r#"{{"cmd":"mac_displays","asleep":{}}}"#, asleep == 1) });

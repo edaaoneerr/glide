@@ -64,6 +64,10 @@ pub enum HostMsg {
     /// Install this Glide version on the Mac (same as its panel's update
     /// button), so both sides can be updated from Windows.  (>= 0.1.75)
     UpdateTo { version: String },
+    /// Preferred main display (full EDID id with aliases, e.g. "GSM5CEC|GSM5CEB")
+    /// and physical monitor layout `(id, x, y, w, h)` so the Mac sets the right
+    /// primary display and aligns external displays to match the desk.
+    Primary { id: String, layout: Vec<(String, f64, f64, f64, f64)> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -128,6 +132,11 @@ mod tests {
         let r = AgentMsg::RMove { dx: 2.5, dy: -1.0 };
         assert!(encode(&r).len() <= 10);
         assert_eq!(decode::<AgentMsg>(&encode(&r)).unwrap(), r);
+        let p = HostMsg::Primary {
+            id: "GSM5CEC|GSM5CEB".into(),
+            layout: vec![("AUS2723|AUS2722".into(), 0.0, 0.0, 2560.0, 1440.0), ("GSM5CEC|GSM5CEB".into(), 2560.0, 0.0, 2560.0, 1440.0)],
+        };
+        assert_eq!(decode::<HostMsg>(&encode(&p)).unwrap(), p);
     }
 }
 

@@ -70,6 +70,9 @@ pub fn start() {
     if tap.is_null() || ON.swap(true, Ordering::AcqRel) {
         return;
     }
+    // Cancel any guard_park warp loop from a preceding HostMsg::Leave so it
+    // never calls CGWarpMouseCursorPosition while the Mac's mouse drives Windows.
+    crate::inject::PARKED.store(false, Ordering::Relaxed);
     BUTTONS.store(0, Ordering::Relaxed);
     *KEYS.lock().unwrap() = Some(HashSet::new());
     *WHEEL_REST.lock().unwrap() = (0.0, 0.0);
@@ -125,14 +128,14 @@ pub fn check_edge(ty: u32, e: CGEventRef, x: f64, y: f64) {
     let Some((key, r, _)) = d.iter().find(|(_, r, v)| *v && r.contains(x, y)) else { return };
     let any_at = |x: f64, y: f64| d.iter().any(|(_, r, _)| r.contains(x, y));
     let mut cand: Option<(Dir, f64)> = None;
-    if dx < 0.0 && x <= r.x + 0.5 && !any_at(r.x - 1.0, y) {
+    if dx < 0.0 && x <= r.x + 1.0 && !any_at(r.x - 1.0, y) {
         cand = Some((Dir::Left, -dx));
-    } else if dx > 0.0 && x >= r.right() - 1.0 && !any_at(r.right() + 0.5, y) {
+    } else if dx > 0.0 && x >= r.right() - 1.5 && !any_at(r.right() + 0.5, y) {
         cand = Some((Dir::Right, dx));
     }
-    if dy < 0.0 && y <= r.y + 0.5 && !any_at(x, r.y - 1.0) && cand.map_or(true, |c| -dy > c.1) {
+    if dy < 0.0 && y <= r.y + 1.0 && !any_at(x, r.y - 1.0) && cand.map_or(true, |c| -dy > c.1) {
         cand = Some((Dir::Up, -dy));
-    } else if dy > 0.0 && y >= r.bottom() - 1.0 && !any_at(x, r.bottom() + 0.5) && cand.map_or(true, |c| dy > c.1) {
+    } else if dy > 0.0 && y >= r.bottom() - 1.5 && !any_at(x, r.bottom() + 0.5) && cand.map_or(true, |c| dy > c.1) {
         cand = Some((Dir::Down, dy));
     }
     if let Some((dir, _)) = cand {
