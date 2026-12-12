@@ -4,6 +4,10 @@
 use crate::ffi::*;
 use glide_core::edid;
 use glide_core::layout::{OsDisplay, Rect};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+static LAST_CONFIG: Mutex<Option<Instant>> = Mutex::new(None);
 
 #[derive(Clone, Debug)]
 pub struct MacDisplay {
@@ -146,12 +150,25 @@ pub fn ensure_primary(want: &str, phys_layout: &[(String, f64, f64, f64, f64)]) 
         }
     }
 
-    let changed = ds.iter().enumerate().any(|(i, d)| {
-        (d.os.rect.x.round() as i32, d.os.rect.y.round() as i32) != origins[i]
-    });
-    if !changed {
+    // Avoid re-entering CGCompleteDisplayConfiguration on the reconfiguration
+    // callback triggered by our own change (prevents black-screen loops).
+    if LAST_CONFIG.lock().unwrap().map_or(false, |t| t.elapsed() < Duration::from_secs(4)) {
         return false;
     }
+
+    // Only apply when the primary display actually needs to move to (0, 0) OR
+    // another placed display is genuinely misaligned (> 50 pt) — never for tiny
+    // 1-2 px snapping adjustments macOS applies itself.
+    let target_moved = target.os.rect.x.abs() > 1.0 || target.os.rect.y.abs() > 1.0;
+    let layout_wrong = placed.iter().any(|&i| {
+        let cur_x = ds[i].os.rect.x.round() as i32;
+        let cur_y = ds[i].os.rect.y.round() as i32;
+        (cur_x - origins[i].0).abs() > 50 || (cur_y - origins[i].1).abs() > 50
+    });
+    if !target_moved && !layout_wrong {
+        return false;
+    }
+    *LAST_CONFIG.lock().unwrap() = Some(Instant::now());
     unsafe {
         let mut cfg = std::ptr::null_mut();
         if CGBeginDisplayConfiguration(&mut cfg) != 0 {

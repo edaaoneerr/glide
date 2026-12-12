@@ -187,7 +187,6 @@ fn open(shared: &Arc<Shared>) {
         });
         SetTimer(hwnd, TIMER_TICK, 1000, None);
     }
-    crate::hub::detect_sources_on_panel_open(shared);
     push_state();
 }
 

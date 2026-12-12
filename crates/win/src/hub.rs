@@ -290,11 +290,7 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
                 && own_switch_elapsed() > Duration::from_secs(4)
                 && !MAC_DARK.load(Ordering::Relaxed)
             {
-                let inf = infer_mac_display_changes(shared, &added, &removed);
-                if !inf && shared.cfg.read().unwrap().detect.on_display_change {
-                    detect_sources_async(shared);
-                }
-                inf
+                infer_mac_display_changes(shared, &added, &removed)
             } else {
                 false
             };
@@ -339,7 +335,6 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
                 Some("ready") => {
                     MAC_PANEL.store(true, Ordering::Relaxed);
                     crate::audio::list_inputs_async(shared);
-                    detect_sources_on_panel_open(shared);
                 }
                 Some("closed") => {
                     MAC_PANEL.store(false, Ordering::Relaxed);
@@ -1022,19 +1017,21 @@ fn reassert_sources(shared: &Arc<Shared>, woke_by: Computer) {
     shared.tray_refresh();
 }
 
-/// A read path from the switch codes when none is configured.
+/// Standard DDC/CI read path from the switch codes when none is configured.
+/// Never derives `nvapi` reads: writing raw I2C to LG's proprietary 0x50/0xF4
+/// command address blanks/glitches LG OLED panels.
 fn read_from_switches(mc: &glide_core::config::MonitorCfg) -> Option<glide_core::config::ReadCfg> {
-    let pick = |to: &str| mc.switches.iter().find(|s| s.to == to && (s.method == "nvapi" || s.method == "ddc"));
+    let pick = |to: &str| mc.switches.iter().find(|s| s.to == to && s.method == "ddc" && s.vcp == 0x60);
     let (w, m) = (pick("win")?, pick("mac")?);
-    if w.method != m.method || w.vcp != m.vcp || w.value == m.value {
+    if w.value == m.value {
         return None;
     }
-    Some(glide_core::config::ReadCfg { method: w.method.clone(), vcp: w.vcp, source_addr: w.source_addr, win: vec![w.value], mac: vec![m.value] })
+    Some(glide_core::config::ReadCfg { method: "ddc".into(), vcp: 0x60, source_addr: 0x51, win: vec![w.value], mac: vec![m.value] })
 }
 
 /// Standard MCCS VCP 0x60 read-back derived from configured inputs (including
-/// LG alternate codes mapped back via `lg_std_from_alt`).  Many LG monitors
-/// ignore reads on alternate VCP 0xF4 but answer standard VCP 0x60.
+/// LG alternate codes mapped back via `lg_std_from_alt`).  Uses read-only
+/// standard dxva2 VCP 0x60, never raw NVAPI I2C on 0x50/0xF4.
 fn standard_read_from_cfg(cfg: &glide_core::config::Config, mi: usize) -> Option<glide_core::config::ReadCfg> {
     let w = cfg.monitor_input(mi, "win")?;
     let m = cfg.monitor_input(mi, "mac")?;
@@ -1056,18 +1053,6 @@ pub fn detect_sources_async(shared: &Arc<Shared>) {
     });
 }
 
-/// When a panel opens, check once asynchronously in case the user switched a
-/// monitor via OSD on a display that never pulsed HPD.
-pub fn detect_sources_on_panel_open(shared: &Arc<Shared>) {
-    if shared.connected()
-        && !MAC_DARK.load(Ordering::Relaxed)
-        && own_switch_elapsed() > Duration::from_secs(4)
-        && shared.cfg.read().unwrap().detect.on_display_change
-    {
-        detect_sources_async(shared);
-    }
-}
-
 /// Read monitor inputs over DDC (where configured) and update the model.
 pub fn detect_sources(shared: &Arc<Shared>, verbose: bool) {
     detect_sources_ext(shared, verbose, false);
@@ -1078,41 +1063,38 @@ pub fn detect_sources(shared: &Arc<Shared>, verbose: bool) {
 /// (it has no Mac picture to show): otherwise the cursor could never enter it.
 pub fn detect_sources_ext(shared: &Arc<Shared>, verbose: bool, mac_long_gone: bool) {
     let cfg = shared.cfg.read().unwrap().clone();
+    let active_win_keys: Vec<String> = {
+        let w = shared.world.lock().unwrap();
+        w.displays[Computer::Win.idx()].iter().map(|d| d.key.clone()).collect()
+    };
     let mut updates: Vec<(String, Computer)> = Vec::new();
     for (mi, mc) in cfg.monitors.iter().enumerate() {
         if mc.fixed.is_some() {
             continue;
         }
-        // Only query displays currently active on Windows so we don't hit stale handles.
+        // Only query monitors that are currently active on Windows (not cached
+        // disconnected handles).
+        if !active_win_keys.iter().any(|k| glide_core::edid::key_matches(&mc.id, k)) {
+            continue;
+        }
         let disp = shared.win_displays.lock().unwrap().iter().find(|d| glide_core::edid::key_matches(&mc.id, &d.os.key)).cloned();
         let Some(d) = disp else { continue };
-        let derived = mc.read.is_none().then(|| read_from_switches(mc)).flatten();
+        // Never use raw NVAPI I2C reads automatically (can blank LG OLED panels).
+        let explicit_read = mc.read.as_ref().filter(|r| verbose || r.method == "ddc");
+        let derived = explicit_read.is_none().then(|| read_from_switches(mc)).flatten();
         let std_fb = standard_read_from_cfg(&cfg, mi);
-        let mut got = mc.read.as_ref().or(derived.as_ref()).and_then(|r| ddc::read_source(&d, r));
-        if got.is_none() {
-            if let Some(ref sr) = std_fb {
-                let already_same = mc
-                    .read
-                    .as_ref()
-                    .or(derived.as_ref())
-                    .map_or(false, |r| r.method == sr.method && r.vcp == sr.vcp);
-                if !already_same {
-                    got = ddc::read_source(&d, sr);
-                }
-            }
-        }
+        let mut got = explicit_read
+            .or(derived.as_ref())
+            .or(std_fb.as_ref())
+            .and_then(|r| ddc::read_source(&d, r));
         if verbose {
             info!("detect {}: {:?}", mc.name, got);
         }
         if got != Some(Computer::Win) && mac_long_gone {
-            // The Mac sends no picture: whatever input the monitor reports
-            // (some keep reporting the Mac's port after switching by
-            // themselves, LG answers nothing), it can only show Windows.
             let w = shared.world.lock().unwrap();
             if w.monitor_index(&mc.name).map_or(false, |i| w.sources[i] == Some(Computer::Mac)) {
                 info!("{}: the Mac is gone (input read {:?}) -> Windows", mc.name, got);
                 got = Some(Computer::Win);
-                // Back to the Mac once it is awake again (it reports that).
                 let mut p = PARKED.lock().unwrap();
                 if !p.contains(&mc.name) {
                     p.push(mc.name.clone());
@@ -1146,6 +1128,9 @@ pub fn detect_sources_ext(shared: &Arc<Shared>, verbose: bool, mac_long_gone: bo
 }
 
 fn apply_external_source_changes(shared: &Arc<Shared>) {
+    // Mark as our own switch window before calling arrange/send_visible so
+    // any display reconfiguration events we trigger never loop back.
+    note_own_switch();
     crate::save_state(shared);
     crate::arrange::after_switch(shared);
     send_visible(shared);
