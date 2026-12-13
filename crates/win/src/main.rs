@@ -33,6 +33,8 @@ mod mute;
 #[cfg(windows)]
 mod vcable;
 #[cfg(windows)]
+mod procloop;
+#[cfg(windows)]
 mod net_host;
 #[cfg(windows)]
 mod panel;
@@ -285,6 +287,15 @@ mod app {
                         std::process::exit(1);
                     }
                 }
+                return;
+            }
+            Some("--rename-audio") if args.len() == 3 => {
+                // Elevated (one administrator prompt): VB-CABLE -> the Mac headset's name.
+                let r = crate::vcable::rename_elevated(&args[1]);
+                let _ = std::fs::write(&args[2], match &r {
+                    Ok(()) => format!("ok {}", args[1]),
+                    Err(e) => format!("error {e}"),
+                });
                 return;
             }
             Some("--install-task") => {
