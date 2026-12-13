@@ -202,6 +202,13 @@ fn getrandom_fill(b: &mut [u8]) -> Result<(), String> {
 pub(crate) fn find_device(host: &cpal::Host, want: &str, input: bool) -> Option<cpal::Device> {
     if !want.trim().is_empty() {
         let w = want.to_lowercase();
+        if !input {
+            if let Some(def) = host.default_output_device() {
+                if def.name().map_or(false, |n| n.to_lowercase().contains(&w)) {
+                    return Some(def);
+                }
+            }
+        }
         let devs = if input { host.input_devices().ok() } else { host.output_devices().ok() };
         if let Some(d) = devs.and_then(|mut it| it.find(|d| d.name().map_or(false, |n| n.to_lowercase().contains(&w)))) {
             return Some(d);
@@ -222,8 +229,12 @@ struct Engine {
     inp_on: bool,
     /// Windows' sound -> Mac (process loopback thread) while chosen.
     lp: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
+    /// Mac headset mic -> VB-CABLE render stream, opened lazily ONLY while a
+    /// Windows app records from VB-CABLE so we never hold a conflicting pin
+    /// open while Spotify or other apps play audio.
     _cable: Option<cpal::Stream>,
-    cable_on: bool,
+    mac_mic: Arc<Mutex<Jitter>>,
+    cable_allowed: bool,
     hello: Option<(Arc<UdpSocket>, Arc<Crypto>, Arc<Mutex<Option<SocketAddr>>>)>,
     ticks: u32,
     hello_seq: u64,
@@ -371,36 +382,10 @@ impl Engine {
             in_stream = Some(s);
         }
 
-        // Headset microphone on the Mac -> VB-CABLE's playback side.
-        let mut cable_stream = None;
-        if cfg.headset != "win" {
-            // Exact lookup, never the default device (no warning when absent).
-            // "CABLE Input" (pin 1) only: while Glide plays into the
-            // 16-channel pin, nothing can play into "CABLE Input" (Spotify:
-            // "can't play", sound test: 0x8889000A).
-            let cable = |d: &cpal::Device| d.name().map(|n| crate::vcable::is_cable(&n)).unwrap_or(false);
-            let main = crate::vcable::main_cable_index();
-            let dev = host
-                .output_devices()
-                .ok()
-                .and_then(|it| {
-                    let all: Vec<cpal::Device> = it.collect();
-                    match main.and_then(|i| all.get(i)).filter(|d| cable(d)) {
-                        Some(d) => Some(d.clone()),
-                        None => all.into_iter().find(|d| cable(d)),
-                    }
-                });
-            VCABLE_PRESENT.store(dev.is_some(), Ordering::Relaxed);
-            if let Some(dev) = dev {
-                match build_cable(&dev, mac_mic.clone()) {
-                    Ok(s) => {
-                        let _ = s.pause(); // runs only while a Windows app records from it
-                        cable_stream = Some(s)
-                    }
-                    Err(e) => warn!("audio: VB-CABLE: {e}"),
-                }
-            }
-        }
+        // Check VB-CABLE availability without opening any stream yet: keeping
+        // a stream open on CABLE In 16ch blocks CABLE Input with 0x8889000A.
+        let cable_present = cfg.headset != "win" && crate::vcable::cable_render_present();
+        VCABLE_PRESENT.store(cable_present, Ordering::Relaxed);
 
         let mut e = Engine {
             stop,
@@ -408,8 +393,9 @@ impl Engine {
             _inp: in_stream,
             inp_on: false,
             lp: None,
-            _cable: cable_stream,
-            cable_on: false,
+            _cable: None,
+            mac_mic,
+            cable_allowed: cable_present,
             hello: Some((sock.clone(), crypto.clone(), mac_addr.clone())),
             ticks: 0,
             hello_seq: 0,
@@ -452,15 +438,18 @@ impl Engine {
         let Some((sock, crypto, addr)) = self.hello.clone() else { return };
         let Some(to) = *addr.lock().unwrap() else { return };
         let fwd = FORCE_FORWARD.load(Ordering::Relaxed) || crate::vcable::default_output_is_cable();
-        let rec = self._cable.is_some() && crate::vcable::app_recording();
+        let rec = self.cable_allowed && crate::vcable::app_recording();
         if rec != WIN_APP_RECORDING.swap(rec, Ordering::Relaxed) {
             info!("audio: Windows app {} the Mac headset microphone", if rec { "uses" } else { "no longer uses" });
         }
-        if let Some(c) = self._cable.as_ref() {
-            if rec != self.cable_on {
-                let _ = if rec { c.play().is_ok() } else { c.pause().is_ok() };
-                self.cable_on = rec;
+        if rec && self._cable.is_none() {
+            match open_cable_stream(self.mac_mic.clone()) {
+                Ok(s) => self._cable = Some(s),
+                Err(e) => warn!("audio: VB-CABLE: {e}"),
             }
+        } else if !rec && self._cable.is_some() {
+            // Release the WASAPI stream completely when no app is recording.
+            self._cable = None;
         }
         self.hello_seq += 1;
         let _ = sock.send_to(&crypto.seal(K_WIN_HELLO, self.hello_seq, &[rec as i16, fwd as i16]), to);
@@ -523,6 +512,35 @@ impl Engine {
         }
         info!("audio: stopped");
     }
+}
+
+/// Open the VB-CABLE playback stream on pin 1 (`CABLE Input`, or Windows'
+/// default output when it is VB-CABLE) so WASAPI shared mode mixes cleanly
+/// with Spotify and other apps instead of locking the kernel pin via 16ch.
+fn open_cable_stream(mic: Arc<Mutex<Jitter>>) -> Result<cpal::Stream, String> {
+    let host = cpal::default_host();
+    if crate::vcable::default_output_is_cable() {
+        if let Some(def) = host.default_output_device() {
+            if let Ok(s) = build_cable(&def, mic.clone()) {
+                return Ok(s);
+            }
+        }
+    }
+    let cable = |d: &cpal::Device| d.name().map(|n| crate::vcable::is_cable(&n)).unwrap_or(false);
+    let all: Vec<cpal::Device> = host.output_devices().map_err(|e| e.to_string())?.collect();
+    if let Some(d) = crate::vcable::main_cable_index().and_then(|i| all.get(i)).filter(|d| cable(d)) {
+        if let Ok(s) = build_cable(d, mic.clone()) {
+            return Ok(s);
+        }
+    }
+    let mut last_err = String::from("VB-CABLE not found");
+    for d in all.into_iter().filter(cable) {
+        match build_cable(&d, mic.clone()) {
+            Ok(s) => return Ok(s),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
 }
 
 /// Play the Mac headset microphone (mono) into VB-CABLE's input.
@@ -730,8 +748,8 @@ pub fn mac_output(shared: &Arc<Shared>, name: String, bluetooth: bool) {
             return;
         }
         let asked = dir.join("cable-name.txt");
-        // "2 " marks the rename that also gives the 16ch pin its name back.
-        let mark = format!("2 {name}");
+        // "3 " marks the rename using FormFactor/Physical_External pin detection.
+        let mark = format!("3 {name}");
         if std::fs::read_to_string(&asked).map(|s| s.trim() == mark).unwrap_or(false) {
             return; // already asked for this name (declined or failed): not again
         }

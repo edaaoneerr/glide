@@ -166,12 +166,30 @@ fn desc_key() -> windows::Win32::Foundation::PROPERTYKEY {
     windows::Win32::Foundation::PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 2 }
 }
 
+/// PKEY_AudioEndpoint_FormFactor {1da5d803-d492-4edd-8c23-e0c0ffee7f0e}, 0.
+fn form_factor_key() -> windows::Win32::Foundation::PROPERTYKEY {
+    windows::Win32::Foundation::PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0x1da5d803_d492_4edd_8c23-e0c0ffee7f0e),
+        pid: 0,
+    }
+}
+
 /// The cable's topology pin of a render endpoint: 1 = "CABLE Input"
-/// (stereo), 2 = "CABLE In 16ch".  Both are the same cable and only one of
-/// them can play at a time (the other gets AUDCLNT_E_DEVICE_IN_USE), so Glide
-/// uses pin 1 only.  Read from the endpoint's kernel-streaming path
-/// ("...vbaudiovacwdm..._topo/00010001"); 1 when not found.
+/// (stereo, FormFactor=1/Speakers, .../Physical_External/1), 2 = "CABLE In
+/// 16ch" (FormFactor=2/LineLevel, .../Physical_External/2).  Both share the
+/// same kernel wave pin and only one can be open at a time (the other gets
+/// 0x8889000A AUDCLNT_E_DEVICE_IN_USE), so Glide must use pin 1 only.
 unsafe fn cable_pin(props: &windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore) -> u32 {
+    if let Ok(full) = props.GetValue(&PKEY_Device_FriendlyName) {
+        if full.to_string().to_ascii_lowercase().contains("16ch") {
+            return 2;
+        }
+    }
+    if let Ok(ff) = props.GetValue(&form_factor_key()) {
+        if ff.to_string().trim() == "2" {
+            return 2;
+        }
+    }
     let Ok(n) = props.GetCount() else { return 1 };
     for i in 0..n {
         let mut key = windows::Win32::Foundation::PROPERTYKEY::default();
@@ -180,6 +198,14 @@ unsafe fn cable_pin(props: &windows::Win32::UI::Shell::PropertiesSystem::IProper
         }
         let Ok(v) = props.GetValue(&key) else { continue };
         let s = v.to_string().to_ascii_lowercase();
+        if let Some(p) = s.find("physical_external/") {
+            let tail: String = s[p + 18..].chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(x) = tail.parse::<u32>() {
+                if x > 0 {
+                    return x;
+                }
+            }
+        }
         if let Some(p) = s.find("_topo/") {
             let tail: String = s[p + 6..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
             if let Ok(x) = u32::from_str_radix(&tail, 16) {
@@ -188,6 +214,12 @@ unsafe fn cable_pin(props: &windows::Win32::UI::Shell::PropertiesSystem::IProper
         }
     }
     1
+}
+
+/// True if at least one active VB-CABLE render endpoint exists on Windows
+/// (checked without opening a WASAPI stream).
+pub fn cable_render_present() -> bool {
+    main_cable_index().is_some()
 }
 
 /// Position of the cable's main playback endpoint ("CABLE Input", pin 1)

@@ -186,6 +186,7 @@ pub fn tone(shared: &Arc<Shared>) {
             };
             let s = crate::audio::build_output(&dev, &sc.config(), sc.sample_format(), fill)?;
             s.play().map_err(|e| e.to_string())?;
+            *ERR.lock().unwrap() = None;
             info!("sound test: tone on {}", dev.name().unwrap_or_default());
             std::thread::sleep(Duration::from_millis(1100));
             Ok(())
