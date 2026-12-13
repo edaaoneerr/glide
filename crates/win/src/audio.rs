@@ -375,10 +375,21 @@ impl Engine {
         let mut cable_stream = None;
         if cfg.headset != "win" {
             // Exact lookup, never the default device (no warning when absent).
+            // "CABLE Input" (pin 1) only: while Glide plays into the
+            // 16-channel pin, nothing can play into "CABLE Input" (Spotify:
+            // "can't play", sound test: 0x8889000A).
+            let cable = |d: &cpal::Device| d.name().map(|n| crate::vcable::is_cable(&n)).unwrap_or(false);
+            let main = crate::vcable::main_cable_index();
             let dev = host
                 .output_devices()
                 .ok()
-                .and_then(|mut it| it.find(|d| d.name().map(|n| crate::vcable::is_cable(&n)).unwrap_or(false)));
+                .and_then(|it| {
+                    let all: Vec<cpal::Device> = it.collect();
+                    match main.and_then(|i| all.get(i)).filter(|d| cable(d)) {
+                        Some(d) => Some(d.clone()),
+                        None => all.into_iter().find(|d| cable(d)),
+                    }
+                });
             VCABLE_PRESENT.store(dev.is_some(), Ordering::Relaxed);
             if let Some(dev) = dev {
                 match build_cable(&dev, mac_mic.clone()) {
@@ -633,11 +644,17 @@ pub fn list_inputs_async(shared: &Arc<Shared>) {
     let sh = shared.clone();
     std::thread::spawn(move || {
         let host = cpal::default_host();
-        let names: Vec<String> = host.input_devices().map(|it| it.filter_map(|d| d.name().ok()).collect()).unwrap_or_default();
+        let mut names: Vec<String> = host.input_devices().map(|it| it.filter_map(|d| d.name().ok()).collect()).unwrap_or_default();
+        let mut seen = std::collections::HashSet::new();
+        names.retain(|n| seen.insert(n.clone()));
         let def = host.default_input_device().and_then(|d| d.name().ok()).unwrap_or_default();
         *INPUTS.lock().unwrap() = (names, def);
-        let names: Vec<String> = host.output_devices().map(|it| it.filter_map(|d| d.name().ok()).collect()).unwrap_or_default();
+        let mut names: Vec<String> = host.output_devices().map(|it| it.filter_map(|d| d.name().ok()).collect()).unwrap_or_default();
         let def = host.default_output_device().and_then(|d| d.name().ok()).unwrap_or_default();
+        // The cable's 16-channel pin is not an output of its own.
+        names.retain(|n| !(crate::vcable::is_cable(n) && n.starts_with(crate::vcable::EXTRA_PIN_NAME)));
+        let mut seen = std::collections::HashSet::new();
+        names.retain(|n| seen.insert(n.clone()));
         *OUTPUTS.lock().unwrap() = (names, def);
         sh.tray_refresh();
     });
@@ -708,15 +725,17 @@ pub fn mac_output(shared: &Arc<Shared>, name: String, bluetooth: bool) {
     }
     let dir = shared.dir.clone();
     std::thread::spawn(move || {
-        let Some((play, rec)) = crate::vcable::cable_names() else { return };
-        if play == name && rec == name {
+        let Some((play, rec, extra)) = crate::vcable::cable_names() else { return };
+        if play == name && rec == name && !extra.iter().any(|e| *e == name) {
             return;
         }
         let asked = dir.join("cable-name.txt");
-        if std::fs::read_to_string(&asked).map(|s| s.trim() == name).unwrap_or(false) {
+        // "2 " marks the rename that also gives the 16ch pin its name back.
+        let mark = format!("2 {name}");
+        if std::fs::read_to_string(&asked).map(|s| s.trim() == mark).unwrap_or(false) {
             return; // already asked for this name (declined or failed): not again
         }
-        let _ = std::fs::write(&asked, &name);
+        let _ = std::fs::write(&asked, &mark);
         info!("audio: naming VB-CABLE {:?}/{:?} -> {:?} (administrator prompt)", play, rec, name);
         if !crate::vcable::request_rename(&name, &dir.join("rename-audio.txt")) {
             warn!("audio: renaming VB-CABLE could not start");

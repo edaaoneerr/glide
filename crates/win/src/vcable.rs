@@ -166,13 +166,65 @@ fn desc_key() -> windows::Win32::Foundation::PROPERTYKEY {
     windows::Win32::Foundation::PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 2 }
 }
 
-/// Current own names of the VB-CABLE endpoints: (render, capture).
-pub fn cable_names() -> Option<(String, String)> {
+/// The cable's topology pin of a render endpoint: 1 = "CABLE Input"
+/// (stereo), 2 = "CABLE In 16ch".  Both are the same cable and only one of
+/// them can play at a time (the other gets AUDCLNT_E_DEVICE_IN_USE), so Glide
+/// uses pin 1 only.  Read from the endpoint's kernel-streaming path
+/// ("...vbaudiovacwdm..._topo/00010001"); 1 when not found.
+unsafe fn cable_pin(props: &windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore) -> u32 {
+    let Ok(n) = props.GetCount() else { return 1 };
+    for i in 0..n {
+        let mut key = windows::Win32::Foundation::PROPERTYKEY::default();
+        if props.GetAt(i, &mut key).is_err() {
+            continue;
+        }
+        let Ok(v) = props.GetValue(&key) else { continue };
+        let s = v.to_string().to_ascii_lowercase();
+        if let Some(p) = s.find("_topo/") {
+            let tail: String = s[p + 6..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+            if let Ok(x) = u32::from_str_radix(&tail, 16) {
+                return (x & 0xffff).max(1);
+            }
+        }
+    }
+    1
+}
+
+/// Position of the cable's main playback endpoint ("CABLE Input", pin 1)
+/// among the active playback endpoints, in WASAPI's (and cpal's) order.
+pub fn main_cable_index() -> Option<usize> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        let mut out = (None, None);
-        for (flow, slot) in [(eRender, 0), (eCapture, 1)] {
+        let list = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
+        let mut first = None;
+        for i in 0..list.GetCount().ok()? {
+            let Ok(dev) = list.Item(i) else { continue };
+            let Ok(props) = dev.OpenPropertyStore(STGM_READ) else { continue };
+            let Ok(full) = props.GetValue(&PKEY_Device_FriendlyName) else { continue };
+            if !is_cable(&full.to_string()) {
+                continue;
+            }
+            if cable_pin(&props) == 1 {
+                return Some(i as usize);
+            }
+            first.get_or_insert(i as usize);
+        }
+        first
+    }
+}
+
+/// The cable's extra playback pin keeps (gets back) this name.
+pub const EXTRA_PIN_NAME: &str = "CABLE In 16ch";
+
+/// Current own names of the VB-CABLE endpoints: (main playback, capture,
+/// extra playback pins).
+pub fn cable_names() -> Option<(String, String, Vec<String>)> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let (mut play, mut rec, mut extra) = (None, None, Vec::new());
+        for (flow, capture) in [(eRender, false), (eCapture, true)] {
             let list = en.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE).ok()?;
             for i in 0..list.GetCount().ok()? {
                 let Ok(dev) = list.Item(i) else { continue };
@@ -182,10 +234,16 @@ pub fn cable_names() -> Option<(String, String)> {
                     continue;
                 }
                 let d = props.GetValue(&desc_key()).map(|v| v.to_string()).unwrap_or_default();
-                if slot == 0 { out.0 = Some(d) } else { out.1 = Some(d) }
+                if capture {
+                    rec = Some(d);
+                } else if cable_pin(&props) == 1 {
+                    play = Some(d);
+                } else {
+                    extra.push(d);
+                }
             }
         }
-        Some((out.0?, out.1?))
+        Some((play?, rec?, extra))
     }
 }
 
@@ -207,6 +265,10 @@ pub fn rename_elevated(name: &str) -> Result<(), String> {
                 if !is_cable(&full.to_string()) {
                     continue;
                 }
+                // Only "CABLE Input" (and the microphone) take the headset's
+                // name; the 16-channel pin keeps its own, so Windows lists
+                // the headset once.
+                let name = if kind == "Render" && cable_pin(&props) != 1 { EXTRA_PIN_NAME } else { name };
                 let api = (|| -> windows::core::Result<()> {
                     let w = dev.OpenPropertyStore(STGM_READWRITE)?;
                     w.SetValue(&desc_key(), &lpwstr(name))?;

@@ -161,13 +161,15 @@ select { cursor: pointer; max-width: 150px; }
 .badge.mac { background: rgba(142,142,152,.2); color: var(--text); }
 .devhead { display: flex; font-size: 11px; color: var(--sub); padding: 8px 8px 4px; }
 .devhead span:first-child, .dev span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.devhead span:last-child, .dev span:last-child { width: 118px; flex: none; }
+.devhead span:last-child, .dev span:last-child { width: 84px; flex: none; }
 .devlist { border-radius: 8px; overflow: hidden; margin-bottom: 6px; }
 .dev { display: flex; font-size: 12.5px; padding: 6px 8px; cursor: pointer; }
 .dev:nth-child(even) { background: var(--seg); }
 .dev.on { background: var(--accent); color: #fff; }
 .dev.on span { color: #fff !important; }
 .dev span:last-child { color: var(--sub); }
+.dev small { display: block; font-size: 11px; color: var(--sub); overflow: hidden; text-overflow: ellipsis; }
+.dev.on small { color: #fff; opacity: .8; }
 .meter { display: flex; gap: 3px; flex: 1; }
 .meter i { flex: 1; height: 12px; border-radius: 3px; background: var(--seg); }
 .meter i.lit { background: var(--green); }
@@ -1235,8 +1237,20 @@ function devRows(here) {
   }
   const L = (TEST.tab === "in" ? A.win_inputs : A.win_outputs) || {};
   const cur = (TEST.tab === "in" ? A.win_input : A.win_output) || "";
-  const rows = [{ key: "", name: t("t_default") + (L.default ? " (" + L.default + ")" : ""), type: "", on: !cur }];
-  for (const n of L.list || []) rows.push({ key: n, name: n, type: n === L.default ? t("t_default") : "", on: !!cur && n.toLowerCase().includes(cur.toLowerCase()) });
+  // Each device once, Windows-style: its own name, with the driver part
+  // ("Steam Streaming Speakers") under it.  VB-CABLE's driver part is
+  // dropped: the endpoint carries the Mac headset's name.
+  const rows = [], seen = new Set();
+  for (const n of L.list || []) {
+    const m = /^(.*?) \((.*)\)$/.exec(n);
+    let name = m ? m[1] : n, sub = m ? m[2] : "";
+    if (/VB-Audio|Virtual Cable/i.test(sub)) sub = "";
+    const id = (name + "|" + sub).toLowerCase();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const on = cur ? n.toLowerCase().includes(cur.toLowerCase()) : n === L.default;
+    rows.push({ key: n, name, sub, type: n === L.default ? t("t_default") : "", on });
+  }
   return rows;
 }
 function renderTest(here) {
@@ -1251,7 +1265,7 @@ function renderTest(here) {
   $("testout").hidden = TEST.tab !== "out";
   const rows = devRows(here);
   rebuild("devlist", $("devlist"), [rows, TEST.tab], () => {
-    $("devlist").innerHTML = rows.map((r, i) => `<div class="dev ${r.on ? "on" : ""}" data-i="${i}"><span>${esc(r.name)}</span><span>${esc(r.type)}</span></div>`).join("");
+    $("devlist").innerHTML = rows.map((r, i) => `<div class="dev ${r.on ? "on" : ""}" data-i="${i}"><span>${esc(r.name)}${r.sub ? `<small>${esc(r.sub)}</small>` : ""}</span><span>${esc(r.type)}</span></div>`).join("");
     for (const el of $("devlist").children) el.onclick = () => {
       const r = rows[+el.dataset.i];
       if (here === "mac") send({ cmd: "mac_default_dev", id: r.key, input: TEST.tab === "in" });
