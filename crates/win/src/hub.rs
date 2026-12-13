@@ -1146,7 +1146,7 @@ fn pending_timeout(shared: &Arc<Shared>) {
 /// to the wrong computer during wake, and if a monitor refuses to switch, sync
 /// the model to hardware reality so Glide never desyncs or traps the cursor.
 fn reconcile_after_wake(shared: &Arc<Shared>, woke_by: Computer, gen: u32) {
-    let still_ok = |sh: &Arc<Shared>| {
+    let still_ok = |_sh: &Arc<Shared>| {
         SWITCH_GEN.load(Ordering::Relaxed) == gen && !MAC_DARK.load(Ordering::Relaxed)
     };
     if !still_ok(shared) {

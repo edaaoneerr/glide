@@ -169,7 +169,7 @@ fn desc_key() -> windows::Win32::Foundation::PROPERTYKEY {
 /// PKEY_AudioEndpoint_FormFactor {1da5d803-d492-4edd-8c23-e0c0ffee7f0e}, 0.
 fn form_factor_key() -> windows::Win32::Foundation::PROPERTYKEY {
     windows::Win32::Foundation::PROPERTYKEY {
-        fmtid: windows::core::GUID::from_u128(0x1da5d803_d492_4edd_8c23-e0c0ffee7f0e),
+        fmtid: windows::core::GUID::from_u128(0x1da5d803_d492_4edd_8c23_e0c0ffee7f0e),
         pid: 0,
     }
 }
