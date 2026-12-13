@@ -543,7 +543,7 @@ const STR = {
     hs_mic_ok: "In Windows apps pick \"CABLE Output\" as the microphone", hs_mic_live: "Windows app is using the headset microphone",
     hs_where: "Headset", hs_auto: "Auto",
     hs_auto_sub: "Auto: a Bluetooth headset on the Mac counts as on the Mac", hs_win_sub: "Headset on the PC: Mac sound can be sent to it",
-    hs_mac_sub: "Headset on the Mac: Mac sound stays there, Windows sound plays there too", hs_live: "Windows sound is playing in the Mac headset", hs_now_mac: "On the Mac: both computers' sound plays in it; its microphone works on the Mac (and in Windows apps once VB-CABLE is installed).", hs_now_win: "On Windows: both computers' sound plays in it; its microphone also works on the Mac as \"Glide Mikrofon\".",
+    hs_mac_sub: "Headset on the Mac: Mac sound stays there, Windows sound plays there too", hs_live: "Windows sound is playing in the Mac headset", hs_now_mac: "On the Mac: both computers' sound plays in it; its microphone works on the Mac (and in Windows apps once VB-CABLE is installed).", hs_now_win: "On Windows: both computers' sound plays in it; its microphone also works on the Mac as \"Glide Mikrofon\".", hs_win_fwd: "Windows sound is playing on the Mac ({0}).", hs_win_pick: "To hear Windows on the Mac, choose \"{0}\" as the output in Windows (and as the microphone for its mic). Any other output plays here only.",
     out_both: "Windows and Mac together", out_maconly: "Only Mac (Windows apps muted)", out_win: "Only Windows",
     mic: "Microphone", mic_mac: "Works on Windows and on the Mac at the same time. Mac apps see it under the Windows microphone's name.", mic_win: "Only on Windows",
     mic_missing: "Virtual microphone not installed", mic_missing_sub: "Lets Mac apps use the Windows microphone. macOS asks for your password once.", install: "Install",
@@ -609,7 +609,7 @@ const STR = {
     hs_mic_ok: "Windows uygulamalarında mikrofon olarak \"CABLE Output\"u seç", hs_mic_live: "Bir Windows uygulaması kulaklık mikrofonunu kullanıyor",
     hs_where: "Kulaklık", hs_auto: "Otomatik",
     hs_auto_sub: "Otomatik: Mac'e bağlı Bluetooth kulaklık varsa Mac'te sayılır", hs_win_sub: "Kulaklık PC'de: Mac sesi ona gönderilebilir",
-    hs_mac_sub: "Kulaklık Mac'te: Mac sesi orada kalır, Windows sesi de orada çalar", hs_live: "Windows sesi Mac'teki kulaklıkta çalıyor", hs_now_mac: "Mac'te: iki bilgisayarın sesi de onda çalar; mikrofonu Mac'te çalışır (VB-CABLE kuruluysa Windows uygulamalarında da).", hs_now_win: "Windows'ta: iki bilgisayarın sesi de onda çalar; mikrofonu Mac'te de \"Glide Mikrofon\" adıyla çalışır.",
+    hs_mac_sub: "Kulaklık Mac'te: Mac sesi orada kalır, Windows sesi de orada çalar", hs_live: "Windows sesi Mac'teki kulaklıkta çalıyor", hs_now_mac: "Mac'te: iki bilgisayarın sesi de onda çalar; mikrofonu Mac'te çalışır (VB-CABLE kuruluysa Windows uygulamalarında da).", hs_now_win: "Windows'ta: iki bilgisayarın sesi de onda çalar; mikrofonu Mac'te de \"Glide Mikrofon\" adıyla çalışır.", hs_win_fwd: "Windows sesi Mac'te çalıyor ({0}).", hs_win_pick: "Windows sesini Mac'te duymak için Windows'ta çıkış olarak \"{0}\" seç (mikrofonu için de giriş olarak). Başka bir çıkış seçersen ses yalnız orada çalar.",
     out_both: "Windows ve Mac sesi birlikte", out_maconly: "Sadece Mac sesi (Windows sesleri kısılır)", out_win: "Sadece Windows sesi",
     mic: "Mikrofon", mic_mac: "Windows'ta ve Mac'te aynı anda çalışır. Mac uygulamaları onu Windows'taki mikrofonun adıyla görür.", mic_win: "Sadece Windows'ta",
     mic_missing: "Sanal mikrofon kurulu değil", mic_missing_sub: "Mac uygulamalarının Windows mikrofonunu kullanabilmesi için. Mac şifren bir kez sorulur.", install: "Kur",
@@ -783,10 +783,12 @@ function renderHome(here, mons) {
   // No audio settings: everything crosses over by itself.  Only a status.
   void HS;
   $("hswhere").hidden = true;
-  $("hssub").textContent = !S.connected ? "" : (A.headset_on_mac || A.win_to_mac) ? t("hs_now_mac") : t("hs_now_win");
+  $("hssub").textContent = !S.connected ? "" : S.here === "win"
+    ? (A.vcable ? (A.headset_on_mac ? t("hs_win_fwd") : t("hs_win_pick")).replace("{0}", A.mac_output || "Mac") : "")
+    : (A.headset_on_mac || A.win_to_mac) ? t("hs_now_mac") : t("hs_now_win");
   $("aoutrow").hidden = true;
   $("amic").closest(".row").hidden = true;
-  $("hsmicrow").hidden = !(A.headset_on_mac || A.win_to_mac) || !!A.vcable;
+  $("hsmicrow").hidden = S.here === "win" ? !!A.vcable : (!(A.headset_on_mac || A.win_to_mac) || !!A.vcable);
   $("hsmicsub").textContent = !A.vcable ? t("hs_mic_need") : (A.mac_mic_live ? t("hs_mic_live") : t("hs_mic_ok"));
   $("vcbtn").hidden = !!A.vcable;
   $("vcbtn").onclick = () => send({ cmd: "install_vbcable" });

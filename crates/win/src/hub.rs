@@ -377,6 +377,7 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
             }
             push_mac_state(shared);
         }
+        AgentMsg::MacAudio { output, bluetooth } => crate::audio::mac_output(shared, output, bluetooth),
         AgentMsg::AudioToggle { output } => {
             use glide_core::layout::SourceOp;
             if output {
@@ -1519,6 +1520,7 @@ pub fn ui_state(shared: &Arc<Shared>) -> serde_json::Value {
             "win_to_mac": crate::audio::WIN_OUT_RUNNING.load(Ordering::Relaxed),
             "headset_on_mac": crate::audio::WIN_OUT_WANTED.load(Ordering::Relaxed),
             "vcable": crate::audio::VCABLE_PRESENT.load(Ordering::Relaxed),
+            "mac_output": crate::audio::MAC_OUTPUT.lock().unwrap().clone(),
             "mac_mic_live": crate::audio::MAC_MIC_LIVE.load(Ordering::Relaxed),
         },
         "hotkeys": hotkeys,

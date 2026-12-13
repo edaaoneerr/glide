@@ -106,6 +106,9 @@ pub enum AgentMsg {
     RWheel { dx: i32, dy: i32 },
     /// HID usage, physical position.
     RKey { hid: u16, down: bool },
+    /// The Mac's current output device, and whether it is Bluetooth (a
+    /// headset): Windows names its VB-CABLE output/microphone after it.
+    MacAudio { output: String, bluetooth: bool },
 }
 
 pub fn encode<T: Serialize>(m: &T) -> Vec<u8> {
