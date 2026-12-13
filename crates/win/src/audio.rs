@@ -13,8 +13,9 @@ use glide_core::config::AudioCfg;
 use glide_core::layout::{Computer, SourceOp};
 use glide_core::proto::HostMsg;
 use glide_core::{info, warn};
+use std::collections::VecDeque;
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -45,6 +46,89 @@ pub static WIN_OUT_WANTED: AtomicBool = AtomicBool::new(false);
 pub static MAC_HEADSET_BT: AtomicBool = AtomicBool::new(false);
 /// Sound self-test: send Windows' sound for a moment whatever the output.
 pub static FORCE_FORWARD: AtomicBool = AtomicBool::new(false);
+/// Sound test "hear myself" targeting the Mac headset (VB-CABLE).
+static TEST_MONITOR: AtomicBool = AtomicBool::new(false);
+static TEST_TONE_GEN: AtomicU64 = AtomicU64::new(0);
+static TEST_OUT_ACTIVE: AtomicBool = AtomicBool::new(false);
+static TEST_OUT: Mutex<VecDeque<i16>> = Mutex::new(VecDeque::new());
+
+/// Queue 48 kHz stereo PCM samples to be mixed into the Windows -> Mac audio
+/// stream (`K_WIN_OUT`).  Needed because `procloop` excludes Glide's own PID.
+pub fn push_mac_test_audio(stereo_48k: &[i16]) {
+    let mut q = TEST_OUT.lock().unwrap();
+    q.extend(stereo_48k.iter().copied());
+    // Cap at ~2 seconds of stereo 48 kHz audio so memory stays bounded.
+    let max = RATE as usize * 2 * 2;
+    if q.len() > max {
+        let drop_n = (q.len() - max) & !1;
+        q.drain(..drop_n);
+    }
+    TEST_OUT_ACTIVE.store(!q.is_empty(), Ordering::Release);
+}
+
+pub fn set_mac_test_monitor(on: bool) {
+    TEST_MONITOR.store(on, Ordering::Relaxed);
+    if !on {
+        TEST_OUT.lock().unwrap().clear();
+        TEST_OUT_ACTIVE.store(false, Ordering::Release);
+    }
+}
+
+/// Play Glide's two-note sound-test chime directly over `K_WIN_OUT` to the
+/// Mac's headset (since `procloop` excludes Glide's own process from loopback).
+pub fn trigger_mac_test_tone() {
+    let gen = TEST_TONE_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    let already_running = WIN_OUT_RUNNING.load(Ordering::Relaxed);
+    let mut samples = Vec::with_capacity((RATE as usize * 9 / 10) * 2);
+    let rate = RATE as f32;
+    let total = (rate * 0.9) as usize;
+    for i in 0..total {
+        let t = i as f32 / rate;
+        let freq = if t < 0.45 { 660.0 } else { 880.0 };
+        let local = if t < 0.45 { t } else { t - 0.45 };
+        let env = (local * 40.0).min(1.0) * (1.0 - local / 0.45).max(0.0);
+        let v = f32_to_i16((t * freq * std::f32::consts::TAU).sin() * 0.25 * env);
+        samples.push(v);
+        samples.push(v);
+    }
+    if already_running {
+        push_mac_test_audio(&samples);
+    } else {
+        FORCE_FORWARD.store(true, Ordering::Relaxed);
+        std::thread::spawn(move || {
+            // Wait briefly for `sync_loop` + Mac to start the K_WIN_OUT stream.
+            std::thread::sleep(Duration::from_millis(650));
+            push_mac_test_audio(&samples);
+            std::thread::sleep(Duration::from_millis(1300));
+            if TEST_TONE_GEN.load(Ordering::Relaxed) == gen {
+                FORCE_FORWARD.store(false, Ordering::Relaxed);
+            }
+        });
+    }
+}
+
+fn drain_test_out(dst: &mut Vec<i16>, base: &[i16]) -> bool {
+    if !TEST_OUT_ACTIVE.load(Ordering::Acquire) {
+        return false;
+    }
+    let mut q = TEST_OUT.lock().unwrap();
+    if q.is_empty() {
+        TEST_OUT_ACTIVE.store(false, Ordering::Release);
+        return false;
+    }
+    let n = if base.is_empty() { FRAMES * 2 } else { base.len() };
+    dst.clear();
+    dst.reserve(n);
+    for i in 0..n {
+        let b = base.get(i).copied().unwrap_or(0);
+        let t = q.pop_front().unwrap_or(0);
+        dst.push(b.saturating_add(t));
+    }
+    if q.is_empty() {
+        TEST_OUT_ACTIVE.store(false, Ordering::Release);
+    }
+    true
+}
 pub static WIN_OUT_RUNNING: AtomicBool = AtomicBool::new(false);
 static HEADSET_SENT: Mutex<String> = Mutex::new(String::new());
 /// A Windows app records from VB-CABLE: ask the Mac for its headset mic.
@@ -437,7 +521,9 @@ impl Engine {
         }
         let Some((sock, crypto, addr)) = self.hello.clone() else { return };
         let Some(to) = *addr.lock().unwrap() else { return };
-        let fwd = FORCE_FORWARD.load(Ordering::Relaxed) || crate::vcable::default_output_is_cable();
+        let fwd = FORCE_FORWARD.load(Ordering::Relaxed)
+            || TEST_MONITOR.load(Ordering::Relaxed)
+            || crate::vcable::default_output_is_cable();
         let rec = self.cable_allowed && crate::vcable::app_recording();
         if rec != WIN_APP_RECORDING.swap(rec, Ordering::Relaxed) {
             info!("audio: Windows app {} the Mac headset microphone", if rec { "uses" } else { "no longer uses" });
@@ -468,12 +554,20 @@ impl Engine {
         let st = stop.clone();
         let t = std::thread::Builder::new().name("win-to-mac".into()).spawn(move || {
             let mut seq = 0u64;
+            let mut mixed = Vec::with_capacity(FRAMES * 2);
             WIN_OUT_RUNNING.store(true, Ordering::Relaxed);
             let r = crate::procloop::run(st, |frame| {
+                let to_send = if drain_test_out(&mut mixed, frame) {
+                    mixed.as_slice()
+                } else if frame.is_empty() {
+                    return;
+                } else {
+                    frame
+                };
                 seq += 1;
                 let to = *addr.lock().unwrap();
                 if let Some(to) = to {
-                    let _ = sock.send_to(&crypto.seal(K_WIN_OUT, seq, frame), to);
+                    let _ = sock.send_to(&crypto.seal(K_WIN_OUT, seq, to_send), to);
                     LOOP_SENT.fetch_add(1, Ordering::Relaxed);
                 }
             });

@@ -59,7 +59,10 @@ pub fn run(stop: Arc<AtomicBool>, mut send: impl FnMut(&[i16])) -> Result<(), St
             client.Start().map_err(|e| format!("Start: {e}"))?;
             let mut acc: Vec<i16> = Vec::with_capacity(FRAMES * 8);
             while !stop.load(Ordering::Relaxed) {
-                if WaitForSingleObject(ev, 100) != WAIT_OBJECT_0 {
+                if WaitForSingleObject(ev, 10) != WAIT_OBJECT_0 {
+                    // 10 ms idle tick while Windows is silent (used to pace
+                    // Glide's own sound-test chime / monitor over K_WIN_OUT).
+                    send(&[]);
                     continue;
                 }
                 loop {
