@@ -22,4 +22,11 @@ jobs:
         run: |
           case "$TAG" in v[0-9]*) ;; *) echo "not a version tag: $TAG"; exit 1 ;; esac
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
+          # Keep only the newest latest stable release (never touches pre-releases).
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select((.prerelease | not) and .tag_name != \"$TAG\") | .tag_name" |
+          while read -r T; do
+            echo "removing old stable release $T"
+            gh release delete "$T" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          done
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,name,isPrerelease
