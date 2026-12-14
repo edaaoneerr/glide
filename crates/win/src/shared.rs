@@ -27,7 +27,9 @@ pub enum Event {
     Connected { name: String, peer: String },
     Disconnected { reason: String },
     Agent(AgentMsg),
-    DisplaysChanged,
+    /// Display topology / monitor device event.  `explicit` = WM_DISPLAYCHANGE
+    /// or monitor device arrival/removal (not generic USB DBT_DEVNODES_CHANGED).
+    DisplaysChanged { explicit: bool },
     DetectSources,
     /// Both computers' displays were turned back on by `[power]`, woken by
     /// input on `by` (its picture comes back first).

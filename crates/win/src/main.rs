@@ -33,6 +33,8 @@ mod mute;
 #[cfg(windows)]
 mod vcable;
 #[cfg(windows)]
+mod procloop;
+#[cfg(windows)]
 mod net_host;
 #[cfg(windows)]
 mod panel;
@@ -163,12 +165,23 @@ mod app {
                 }
                 {
                     let mut w = sh.world.lock().unwrap();
-                    let old: Vec<_> = w.monitors.iter().map(|m| m.name.clone()).zip(w.sources.clone()).collect();
+                    let old: Vec<_> = w
+                        .monitors
+                        .iter()
+                        .map(|m| (m.name.clone(), m.id.clone()))
+                        .zip(w.sources.clone())
+                        .collect();
                     let mut nw = World::new(c.monitors());
                     nw.displays = w.displays.clone();
                     nw.mac_connected = w.mac_connected;
-                    for (n, s) in old {
-                        if let Some(i) = nw.monitor_index(&n) {
+                    for ((n, id), s) in old {
+                        let idx = nw.monitor_index(&n).or_else(|| {
+                            nw.monitors.iter().position(|m| {
+                                m.id.split('|')
+                                    .any(|part| !part.trim().is_empty() && glide_core::edid::key_matches(&id, part.trim()))
+                            })
+                        });
+                        if let Some(i) = idx {
                             if nw.monitors[i].fixed.is_none() {
                                 nw.sources[i] = s;
                             }
@@ -180,6 +193,7 @@ mod app {
                 *sh.cfg.write().unwrap() = c;
                 sh.set_error(errs.first().cloned());
                 info!("config reloaded");
+                crate::hub::send_primary(sh);
                 crate::hub::send_visible(sh);
                 crate::hub::send_hotkeys(sh);
                 sh.input(InputCmd::Refresh);
@@ -285,6 +299,15 @@ mod app {
                         std::process::exit(1);
                     }
                 }
+                return;
+            }
+            Some("--rename-audio") if args.len() == 3 => {
+                // Elevated (one administrator prompt): VB-CABLE -> the Mac headset's name.
+                let r = crate::vcable::rename_elevated(&args[1]);
+                let _ = std::fs::write(&args[2], match &r {
+                    Ok(()) => format!("ok {}", args[1]),
+                    Err(e) => format!("error {e}"),
+                });
                 return;
             }
             Some("--install-task") => {

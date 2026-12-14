@@ -6,12 +6,13 @@ use crate::ffi::*;
 use crate::inject::Injector;
 use glide_core::config::Config;
 use glide_core::layout::Rect;
-use glide_core::net::{self, Writer};
+use glide_core::net;
 use glide_core::proto::{self, AgentMsg, HostMsg};
 use glide_core::{info, warn};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -30,10 +31,16 @@ pub struct Agent {
     pub cfg_path: PathBuf,
     pub dir: PathBuf,
     pub inj: Mutex<Injector>,
-    pub writer: Mutex<Option<Writer>>,
+    /// Non-blocking outbound channel to the dedicated `net-writer` thread.
+    pub out: Mutex<Option<mpsc::Sender<AgentMsg>>>,
+    /// Cloned TCP stream so `set_network` / drop can shut down the session immediately.
+    pub stream: Mutex<Option<TcpStream>>,
     pub status: Mutex<Status>,
     /// (visible, hidden) display rects for the confine tap.
     pub confine: Mutex<(Vec<Rect>, Vec<Rect>)>,
+    /// Preferred primary display EDID id (with aliases) and physical layout from Windows.
+    pub host_primary: Mutex<String>,
+    pub host_layout: Mutex<Vec<(String, f64, f64, f64, f64)>>,
     pub clip_seen: AtomicU64,
     pub clip_echo: Mutex<Option<String>>,
     pub quitting: AtomicBool,
@@ -49,15 +56,16 @@ pub fn get() -> &'static Arc<Agent> {
     AGENT.get().expect("agent")
 }
 
+pub fn is_connected() -> bool {
+    get().out.lock().unwrap().is_some()
+}
+
+/// Queue a message for the Windows host without blocking on TCP I/O (safe to
+/// call directly from high-priority CGEventTap callbacks).
 pub fn send(m: AgentMsg) {
     let a = get();
-    let mut w = a.writer.lock().unwrap();
-    if let Some(wr) = w.as_mut() {
-        if let Err(e) = wr.send_msg(&m) {
-            warn!("send: {e}");
-            wr.shutdown();
-            *w = None;
-        }
+    if let Some(tx) = a.out.lock().unwrap().as_ref() {
+        let _ = tx.send(m);
     }
 }
 
@@ -68,9 +76,12 @@ pub fn init(cfg: Config, cfg_path: PathBuf, dir: PathBuf) -> Arc<Agent> {
         cfg_path,
         dir,
         inj: Mutex::new(inj),
-        writer: Mutex::new(None),
+        out: Mutex::new(None),
+        stream: Mutex::new(None),
         status: Mutex::new(Status::default()),
         confine: Mutex::new((Vec::new(), Vec::new())),
+        host_primary: Mutex::new(String::new()),
+        host_layout: Mutex::new(Vec::new()),
         clip_seen: AtomicU64::new(clipboard::change_count()),
         clip_echo: Mutex::new(None),
         quitting: AtomicBool::new(false),
@@ -80,13 +91,49 @@ pub fn init(cfg: Config, cfg_path: PathBuf, dir: PathBuf) -> Arc<Agent> {
     a
 }
 
+pub fn host_layout() -> Vec<(String, f64, f64, f64, f64)> {
+    get().host_layout.lock().unwrap().clone()
+}
+
+/// Preferred main display EDID id: Windows' configured primary (with full
+/// aliases) if known, else local `mac.primary`, else the learned primary.
+pub fn preferred_primary(all: &[displays::MacDisplay]) -> String {
+    let a = get();
+    let hp = a.host_primary.lock().unwrap().clone();
+    if !hp.trim().is_empty() {
+        return hp;
+    }
+    configured_primary(all)
+}
+
+/// Re-read displays and sync internal state without modifying macOS display
+/// origins (used after `winmove` already called `ensure_primary`).
+pub fn refresh_displays_only(send_now: bool) {
+    let a = get();
+    let ds: Vec<_> = displays::enumerate().into_iter().map(|d| d.os).collect();
+    info!("displays: {}", ds.iter().map(|d| format!("{} {:?}", d.key, d.rect)).collect::<Vec<_>>().join(", "));
+    {
+        let mut inj = a.inj.lock().unwrap();
+        inj.displays = ds.clone();
+        if inj.active {
+            inj.sync_pos();
+        }
+        inj.repark();
+    }
+    update_confine();
+    crate::ui::refresh_status_rect();
+    if send_now {
+        send(AgentMsg::Displays { displays: ds });
+    }
+}
+
 /// Re-read displays (on start and on every display reconfiguration).
 pub fn refresh_displays(send_now: bool) {
     let a = get();
     let want = {
         let inj = a.inj.lock().unwrap();
         let all = displays::enumerate();
-        let primary = configured_primary(&all);
+        let primary = preferred_primary(&all);
         let ds: Vec<_> = all.into_iter().map(|d| d.os).collect();
         if a.cfg.mac.primary_follows {
             crate::winmove::desired_primary(&primary, &inj.visible, &ds)
@@ -94,22 +141,11 @@ pub fn refresh_displays(send_now: bool) {
             primary
         }
     };
-    if displays::ensure_primary(&want) {
+    let layout = host_layout();
+    if displays::ensure_primary(&want, &layout) {
         info!("made {want} the main display");
-        // The change triggers another reconfiguration callback which sends
-        // the new layout; enumerate now anyway for the current state.
     }
-    let ds: Vec<_> = displays::enumerate().into_iter().map(|d| d.os).collect();
-    info!("displays: {}", ds.iter().map(|d| format!("{} {:?}", d.key, d.rect)).collect::<Vec<_>>().join(", "));
-    {
-        let mut inj = a.inj.lock().unwrap();
-        inj.displays = ds.clone();
-        inj.repark();
-    }
-    update_confine();
-    if send_now {
-        send(AgentMsg::Displays { displays: ds });
-    }
+    refresh_displays_only(send_now);
 }
 
 static LEARNED_PRIMARY: Mutex<Option<String>> = Mutex::new(None);
@@ -176,8 +212,9 @@ pub fn set_network(host: String, key: String) {
     }
     *NET.lock().unwrap() = Some((host, key));
     // Drop the current connection (if any): the loop reconnects with the new settings.
-    if let Some(w) = a.writer.lock().unwrap().as_mut() {
-        w.shutdown();
+    *a.out.lock().unwrap() = None;
+    if let Some(s) = a.stream.lock().unwrap().take() {
+        let _ = s.shutdown(std::net::Shutdown::Both);
     }
 }
 
@@ -238,7 +275,10 @@ pub fn run() {
             update_confine();
             info!("Windows gone: all displays usable on the Mac");
         }
-        *a.writer.lock().unwrap() = None;
+        *a.out.lock().unwrap() = None;
+        if let Some(s) = a.stream.lock().unwrap().take() {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
         std::thread::sleep(backoff);
         backoff = (backoff * 2).min(Duration::from_secs(3));
     }
@@ -264,7 +304,51 @@ fn session(host: &str, key: &[u8; 32], hb: u64) -> Result<(), String> {
         let _ = writer.send_msg(&AgentMsg::PermissionMissing { what: "Erişilebilirlik (Accessibility)".into() });
     }
     crate::power::reset_report();
-    *a.writer.lock().unwrap() = Some(writer);
+    *a.stream.lock().unwrap() = writer.try_clone_stream().ok();
+    let (tx, rx) = mpsc::channel::<AgentMsg>();
+    *a.out.lock().unwrap() = Some(tx);
+    // Dedicated writer thread: drains outbound messages without blocking
+    // CGEventTap callbacks, coalescing queued RMove bursts so Bluetooth mouse
+    // motion stays silky smooth on Windows.
+    std::thread::Builder::new()
+        .name("net-writer".into())
+        .spawn(move || {
+            unsafe {
+                pthread_set_qos_class_self_np(0x21, 0); // QOS_CLASS_USER_INTERACTIVE
+            }
+            let mut pending: Option<AgentMsg> = None;
+            loop {
+                let first = match pending.take() {
+                    Some(m) => m,
+                    None => match rx.recv() {
+                        Ok(m) => m,
+                        Err(_) => break,
+                    },
+                };
+                let msg = match first {
+                    AgentMsg::RMove { mut dx, mut dy } => {
+                        while let Ok(next) = rx.try_recv() {
+                            if let AgentMsg::RMove { dx: nx, dy: ny } = next {
+                                dx += nx;
+                                dy += ny;
+                            } else {
+                                pending = Some(next);
+                                break;
+                            }
+                        }
+                        AgentMsg::RMove { dx, dy }
+                    }
+                    other => other,
+                };
+                if let Err(e) = writer.send_msg(&msg) {
+                    warn!("send: {e}");
+                    writer.shutdown();
+                    break;
+                }
+            }
+            writer.shutdown();
+        })
+        .ok();
     crate::audio::set_host_ip(Some(addr.ip()));
     info!("connected to {host}");
     set_status(|s| {
@@ -396,6 +480,19 @@ fn handle(m: HostMsg) {
                 crate::reverse::start();
             } else {
                 crate::reverse::stop();
+            }
+        }
+        HostMsg::Primary { id, layout } => {
+            let changed = {
+                let mut hp = a.host_primary.lock().unwrap();
+                let mut hl = a.host_layout.lock().unwrap();
+                let c = *hp != id || *hl != layout;
+                *hp = id;
+                *hl = layout;
+                c
+            };
+            if changed {
+                crate::winmove::after_visible_change();
             }
         }
     }

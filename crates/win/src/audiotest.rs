@@ -7,7 +7,7 @@
 
 use crate::shared::*;
 use cpal::traits::{DeviceTrait, StreamTrait};
-use glide_core::audio::{remix, Resampler};
+use glide_core::audio::{f32_to_i16, remix, Resampler, RATE};
 use glide_core::{info, warn};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -75,6 +75,7 @@ pub fn renew(shared: &Arc<Shared>, monitor: bool) {
 
 pub fn stop() {
     *RENEWED.lock().unwrap() = None;
+    crate::audio::set_mac_test_monitor(false);
     if TEST.lock().unwrap().0.take().is_some() {
         info!("sound test stopped");
     }
@@ -106,36 +107,49 @@ fn start(input: &str, output: &str, monitor: bool) -> Result<Test, String> {
     let queue: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
     let mut out_stream = None;
     let mut orate = irate;
+    let mut monitor_to_mac = false;
+    crate::audio::set_mac_test_monitor(false);
     if monitor {
         let odev = crate::audio::find_device(&host, output, false).ok_or("no output device")?;
-        let osc = odev.default_output_config().map_err(|e| e.to_string())?;
-        let och = osc.channels() as usize;
-        orate = osc.sample_rate().0;
-        let q = queue.clone();
-        let mut mixed = Vec::new();
-        let mut mono = Vec::new();
-        let fill = move |out: &mut [f32]| {
-            let frames = out.len() / och;
-            mono.clear();
-            {
-                let mut q = q.lock().unwrap();
-                for _ in 0..frames {
-                    mono.push(q.pop_front().unwrap_or(0.0));
+        let oname = odev.name().unwrap_or_default();
+        if crate::vcable::is_cable(&oname) {
+            // Procloop excludes Glide's own PID, so send monitor audio directly
+            // over K_WIN_OUT to the Mac headset instead of playing into VB-CABLE.
+            monitor_to_mac = true;
+            orate = RATE;
+            crate::audio::set_mac_test_monitor(true);
+            info!("sound test: hear myself -> Mac ({oname})");
+        } else {
+            let osc = odev.default_output_config().map_err(|e| e.to_string())?;
+            let och = osc.channels() as usize;
+            orate = osc.sample_rate().0;
+            let q = queue.clone();
+            let mut mixed = Vec::new();
+            let mut mono = Vec::new();
+            let fill = move |out: &mut [f32]| {
+                let frames = out.len() / och;
+                mono.clear();
+                {
+                    let mut q = q.lock().unwrap();
+                    for _ in 0..frames {
+                        mono.push(q.pop_front().unwrap_or(0.0));
+                    }
                 }
-            }
-            mixed.clear();
-            remix(&mono, 1, och, &mut mixed);
-            out.copy_from_slice(&mixed[..frames * och]);
-        };
-        let s = crate::audio::build_output(&odev, &osc.config(), osc.sample_format(), fill)?;
-        s.play().map_err(|e| e.to_string())?;
-        info!("sound test: hear myself on {}", odev.name().unwrap_or_default());
-        out_stream = Some(s);
+                mixed.clear();
+                remix(&mono, 1, och, &mut mixed);
+                out.copy_from_slice(&mixed[..frames * och]);
+            };
+            let s = crate::audio::build_output(&odev, &osc.config(), osc.sample_format(), fill)?;
+            s.play().map_err(|e| e.to_string())?;
+            info!("sound test: hear myself on {oname}");
+            out_stream = Some(s);
+        }
     }
     let max_q = (orate as usize) * 60 / 1000;
     let mut rs = Resampler::new(1, irate, orate);
     let mut mono = Vec::new();
     let mut res = Vec::new();
+    let mut stereo16 = Vec::new();
     let take = move |inp: &[f32]| {
         mono.clear();
         remix(inp, ich, 1, &mut mono);
@@ -144,10 +158,21 @@ fn start(input: &str, output: &str, monitor: bool) -> Result<Test, String> {
         if monitor {
             res.clear();
             rs.process(&mono, &mut res);
-            let mut q = queue.lock().unwrap();
-            q.extend(res.iter().copied());
-            while q.len() > max_q {
-                q.pop_front();
+            if monitor_to_mac {
+                stereo16.clear();
+                stereo16.reserve(res.len() * 2);
+                for &s in &res {
+                    let v = f32_to_i16(s);
+                    stereo16.push(v);
+                    stereo16.push(v);
+                }
+                crate::audio::push_mac_test_audio(&stereo16);
+            } else {
+                let mut q = queue.lock().unwrap();
+                q.extend(res.iter().copied());
+                while q.len() > max_q {
+                    q.pop_front();
+                }
             }
         }
     };
@@ -164,6 +189,15 @@ pub fn tone(shared: &Arc<Shared>) {
         let r = (|| -> Result<(), String> {
             let host = cpal::default_host();
             let dev = crate::audio::find_device(&host, &want, false).ok_or("no output device")?;
+            let name = dev.name().unwrap_or_default();
+            if crate::vcable::is_cable(&name) {
+                // Procloop excludes Glide's own PID, so send the test chime
+                // directly over K_WIN_OUT to the Mac's headset.
+                crate::audio::trigger_mac_test_tone();
+                *ERR.lock().unwrap() = None;
+                info!("sound test: tone -> Mac ({name})");
+                return Ok(());
+            }
             let sc = dev.default_output_config().map_err(|e| e.to_string())?;
             let ch = sc.channels() as usize;
             let rate = sc.sample_rate().0 as f32;
@@ -186,6 +220,7 @@ pub fn tone(shared: &Arc<Shared>) {
             };
             let s = crate::audio::build_output(&dev, &sc.config(), sc.sample_format(), fill)?;
             s.play().map_err(|e| e.to_string())?;
+            *ERR.lock().unwrap() = None;
             info!("sound test: tone on {}", dev.name().unwrap_or_default());
             std::thread::sleep(Duration::from_millis(1100));
             Ok(())

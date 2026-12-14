@@ -445,6 +445,16 @@ pub fn vendor_name(pnp: &str) -> Option<&'static str> {
         "PNR" => "Pioneer",
         "KOA" => "KOORUI",
         "ITE" => "Innocn",
+        "GIG" => "Gigabyte",
+        "AUO" => "AUO",
+        "BOE" => "BOE",
+        "CMN" => "Innolux",
+        "SHP" => "Sharp",
+        "TOS" => "Toshiba",
+        "KTC" => "KTC",
+        "RZR" => "Razer",
+        "SPT" => "Sceptre",
+        "CRG" => "Corsair",
         _ => return None,
     })
 }
@@ -475,6 +485,18 @@ pub fn lg_alt_input(std_value: u16) -> Option<u16> {
         0x10 => Some(0xD1), // DisplayPort 2 / USB-C
         0x11 => Some(0x90), // HDMI 1
         0x12 => Some(0x91), // HDMI 2
+        _ => None,
+    }
+}
+
+/// Reverse of `lg_alt_input`: map LG's alternate VCP 0xF4 code back to the
+/// standard MCCS VCP 0x60 input value for DDC/CI read-back.
+pub fn lg_std_from_alt(alt_value: u16) -> Option<u16> {
+    match alt_value & 0xFF {
+        0xD0 => Some(0x0F), // DisplayPort 1
+        0xD1 => Some(0x10), // DisplayPort 2 / USB-C
+        0x90 => Some(0x11), // HDMI 1
+        0x91 => Some(0x12), // HDMI 2
         _ => None,
     }
 }
@@ -657,7 +679,34 @@ impl Config {
     /// Current input value configured for `to` (standard VCP 0x60 if known).
     pub fn monitor_input(&self, mi: usize, to: &str) -> Option<u16> {
         let m = self.monitors.get(mi)?;
-        m.switches.iter().find(|s| s.to == to && s.method == "ddc" && s.vcp == 0x60).map(|s| s.value)
+        m.switches
+            .iter()
+            .find(|s| s.to == to && s.method == "ddc" && s.vcp == 0x60)
+            .map(|s| s.value)
+            .or_else(|| {
+                m.switches
+                    .iter()
+                    .find(|s| s.to == to && s.method == "nvapi" && s.vcp == 0xF4)
+                    .and_then(|s| lg_std_from_alt(s.value))
+            })
+    }
+
+    /// Full EDID id (including learned per-input aliases like "GSM5CEC|GSM5CEB")
+    /// of the configured primary monitor.  Older configs often have only the
+    /// Windows EDID in `mac.primary`; matching it against `self.monitors` gives
+    /// the full alias list so macOS matches it too.
+    pub fn primary_id(&self) -> String {
+        let want = self.mac.primary.trim();
+        if want.is_empty() {
+            return String::new();
+        }
+        if let Some(m) = self.monitors.iter().find(|m| {
+            m.id.split('|')
+                .any(|part| !part.trim().is_empty() && crate::edid::key_matches(want, part.trim()))
+        }) {
+            return m.id.clone();
+        }
+        want.to_string()
     }
 
     /// Rename a monitor and the hotkeys that refer to it.
@@ -1030,5 +1079,20 @@ mod detect_tests {
         let (b, errs) = c.bindings();
         assert!(errs.is_empty());
         assert_eq!(b.len(), 2);
+    }
+
+    #[test]
+    fn primary_id_expands_aliases_and_lg_std_roundtrip() {
+        let mut c = Config::reference_setup();
+        c.mac.primary = "GSM5CEC".into();
+        assert_eq!(c.primary_id(), "GSM5CEC|GSM5CEB");
+        assert!(crate::edid::key_matches(&c.primary_id(), "GSM5CEB#634208"));
+        for std in [0x0Fu16, 0x10, 0x11, 0x12] {
+            let alt = lg_alt_input(std).unwrap();
+            assert_eq!(lg_std_from_alt(alt), Some(std));
+        }
+        let lg = c.monitors.iter().position(|m| m.name == "LG").unwrap();
+        assert_eq!(c.monitor_input(lg, "win"), Some(0x0F));
+        assert_eq!(c.monitor_input(lg, "mac"), Some(0x11));
     }
 }

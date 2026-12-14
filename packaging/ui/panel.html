@@ -77,12 +77,12 @@ html.opaque .panel { background: var(--solid); }
 /* tabs */
 .tabs { display: flex; margin: 0 12px 2px; background: var(--seg); border-radius: 9px; padding: 2px; gap: 2px; }
 .tabs button {
-  flex: 1; font: 600 11.5px var(--font); color: var(--sub); background: none; border: 0; padding: 6px 2px;
-  border-radius: 7px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap;
+  flex: 1 1 auto; font: 600 11.5px var(--font); color: var(--sub); background: none; border: 0; padding: 6px 4px;
+  border-radius: 7px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap;
 }
 .tabs button svg { width: 13px; height: 13px; flex: none; }
 .tabs button.on { background: var(--card-hi); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.14); }
-.scroll { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 0 12px 12px; }
+.scroll { flex: 1; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding: 0 12px 12px; }
 .kv .v { min-width: 0; overflow-wrap: anywhere; }
 .scroll::-webkit-scrollbar { width: 6px; }
 .scroll::-webkit-scrollbar-thumb { background: var(--faint); border-radius: 3px; }
@@ -140,7 +140,6 @@ select { cursor: pointer; max-width: 150px; }
 .mon.win { background: linear-gradient(160deg, #4b93ff, #1f5fd6); }
 .mon.mac { background: linear-gradient(160deg, #c9c9d2, #8a8a96); color: #18181b; }
 .mon.unknown { background: var(--seg); color: var(--sub); }
-.mon.cursor { border-color: var(--green); box-shadow: 0 0 0 3px rgba(48,209,88,.25); }
 .mon b { font-size: 12.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .mon small { font-size: 10.5px; opacity: .85; white-space: nowrap; }
 .mon .os { width: 16px; height: 16px; opacity: .95; flex: none; }
@@ -153,7 +152,6 @@ select { cursor: pointer; max-width: 150px; }
 .legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
 .legend .lw::before { background: var(--win); }
 .legend .lm::before { background: var(--mac); }
-.legend .lc::before { background: none; border: 1.5px solid var(--green); width: 6px; height: 6px; }
 
 /* monitor detail cards */
 .mhead { display: flex; align-items: center; gap: 8px; }
@@ -163,13 +161,15 @@ select { cursor: pointer; max-width: 150px; }
 .badge.mac { background: rgba(142,142,152,.2); color: var(--text); }
 .devhead { display: flex; font-size: 11px; color: var(--sub); padding: 8px 8px 4px; }
 .devhead span:first-child, .dev span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.devhead span:last-child, .dev span:last-child { width: 118px; flex: none; }
+.devhead span:last-child, .dev span:last-child { width: 84px; flex: none; }
 .devlist { border-radius: 8px; overflow: hidden; margin-bottom: 6px; }
 .dev { display: flex; font-size: 12.5px; padding: 6px 8px; cursor: pointer; }
 .dev:nth-child(even) { background: var(--seg); }
 .dev.on { background: var(--accent); color: #fff; }
 .dev.on span { color: #fff !important; }
 .dev span:last-child { color: var(--sub); }
+.dev small { display: block; font-size: 11px; color: var(--sub); overflow: hidden; text-overflow: ellipsis; }
+.dev.on small { color: #fff; opacity: .8; }
 .meter { display: flex; gap: 3px; flex: 1; }
 .meter i { flex: 1; height: 12px; border-radius: 3px; background: var(--seg); }
 .meter i.lit { background: var(--green); }
@@ -276,7 +276,7 @@ html:not(.embedded) .sheet { border-radius: 14px; }
       <div id="main">
         <div class="card" id="layoutcard">
           <div class="layout home" id="layout"></div>
-          <div class="legend"><span class="lw">Windows</span><span class="lm">Mac</span><span class="lc" data-t="cursor_here"></span></div>
+          <div class="legend"><span class="lw">Windows</span><span class="lm">Mac</span></div>
           <div class="hint" style="margin:6px 0 0" data-t="click_to_switch"></div>
         </div>
 
@@ -443,10 +443,6 @@ html:not(.embedded) .sheet { border-radius: 14px; }
             <select id="powersel"></select>
           </div>
         </div>
-        <div class="row" id="macsleeprow">
-          <div class="grow"><span data-t="macsleep"></span><small id="macsleepsub"></small></div>
-          <button class="btn small" id="macsleepbtn"></button>
-        </div>
       </div>
 
       <div class="label" data-t="updates"></div>
@@ -549,14 +545,14 @@ const STR = {
     hs_mic_ok: "In Windows apps pick \"CABLE Output\" as the microphone", hs_mic_live: "Windows app is using the headset microphone",
     hs_where: "Headset", hs_auto: "Auto",
     hs_auto_sub: "Auto: a Bluetooth headset on the Mac counts as on the Mac", hs_win_sub: "Headset on the PC: Mac sound can be sent to it",
-    hs_mac_sub: "Headset on the Mac: Mac sound stays there, Windows sound plays there too", hs_live: "Windows sound is playing in the Mac headset", hs_now_mac: "On the Mac: both computers' sound plays in it; its microphone works on the Mac (and in Windows apps once VB-CABLE is installed).", hs_now_win: "On Windows: both computers' sound plays in it; its microphone also works on the Mac as \"Glide Mikrofon\".",
+    hs_mac_sub: "Headset on the Mac: Mac sound stays there, Windows sound plays there too", hs_live: "Windows sound is playing in the Mac headset", hs_now_mac: "On the Mac: both computers' sound plays in it; its microphone works on the Mac (and in Windows apps once VB-CABLE is installed).", hs_now_win: "On Windows: both computers' sound plays in it; its microphone also works on the Mac as \"Glide Mikrofon\".", hs_win_fwd: "Windows sound is playing on the Mac ({0}).", hs_win_pick: "To hear Windows on the Mac, choose \"{0}\" as the output in Windows (and as the microphone for its mic). Any other output plays here only.",
     out_both: "Windows and Mac together", out_maconly: "Only Mac (Windows apps muted)", out_win: "Only Windows",
     mic: "Microphone", mic_mac: "Works on Windows and on the Mac at the same time. Mac apps see it under the Windows microphone's name.", mic_win: "Only on Windows",
     mic_missing: "Virtual microphone not installed", mic_missing_sub: "Lets Mac apps use the Windows microphone. macOS asks for your password once.", install: "Install",
     arrangement: "Physical arrangement", arrange_hint: "Drag the monitors so they match your desk. Cursor crossing follows this layout.",
     computers: "Computers", monitors: "Monitors", this_pc: "This PC", not_connected_l: "not connected",
     win_id: "Windows ID", mac_id: "Mac ID", win_input: "Windows input", mac_input: "Mac input",
-    not_set: "Choose…", seen: "seen", not_seen: "not seen", rename: "Rename", show_win: "Show Windows", show_mac: "Show Mac",
+    not_set: "Choose…", seen: "seen", not_seen: "not seen", rename: "Rename", set_main: "Set as main", is_main_badge: "Main", show_win: "Show Windows", show_mac: "Show Mac",
     always: "always", special: "Uses a special switching method from config.toml (e.g. LG alternate protocol).",
     special_change: "Changing it here replaces that method with standard DDC/CI.",
     read_inputs: "Read monitor inputs (DDC/CI)", reading: "Reading…",
@@ -600,7 +596,7 @@ const STR = {
     up_to_date: "Up to date", version_l: "Version", test_build: "test build",
   },
   tr: {
-    tab_home: "Ana", tab_monitors: "Monitörler", tab_hotkeys: "Kısayollar", tab_settings: "Ayarlar",
+    tab_home: "Ana Sayfa", tab_monitors: "Monitörler", tab_hotkeys: "Kısayollar", tab_settings: "Ayarlar",
     connected: "BAĞLI", not_connected: "BAĞLI DEĞİL", connecting: "BAĞLANIYOR",
     searching_windows: "Windows aranıyor…", waiting_mac: "Mac bekleniyor…",
     update: "Güncelle", update_ready: "Yeni sürüm hazır",
@@ -615,14 +611,14 @@ const STR = {
     hs_mic_ok: "Windows uygulamalarında mikrofon olarak \"CABLE Output\"u seç", hs_mic_live: "Bir Windows uygulaması kulaklık mikrofonunu kullanıyor",
     hs_where: "Kulaklık", hs_auto: "Otomatik",
     hs_auto_sub: "Otomatik: Mac'e bağlı Bluetooth kulaklık varsa Mac'te sayılır", hs_win_sub: "Kulaklık PC'de: Mac sesi ona gönderilebilir",
-    hs_mac_sub: "Kulaklık Mac'te: Mac sesi orada kalır, Windows sesi de orada çalar", hs_live: "Windows sesi Mac'teki kulaklıkta çalıyor", hs_now_mac: "Mac'te: iki bilgisayarın sesi de onda çalar; mikrofonu Mac'te çalışır (VB-CABLE kuruluysa Windows uygulamalarında da).", hs_now_win: "Windows'ta: iki bilgisayarın sesi de onda çalar; mikrofonu Mac'te de \"Glide Mikrofon\" adıyla çalışır.",
+    hs_mac_sub: "Kulaklık Mac'te: Mac sesi orada kalır, Windows sesi de orada çalar", hs_live: "Windows sesi Mac'teki kulaklıkta çalıyor", hs_now_mac: "Mac'te: iki bilgisayarın sesi de onda çalar; mikrofonu Mac'te çalışır (VB-CABLE kuruluysa Windows uygulamalarında da).", hs_now_win: "Windows'ta: iki bilgisayarın sesi de onda çalar; mikrofonu Mac'te de \"Glide Mikrofon\" adıyla çalışır.", hs_win_fwd: "Windows sesi Mac'te çalıyor ({0}).", hs_win_pick: "Windows sesini Mac'te duymak için Windows'ta çıkış olarak \"{0}\" seç (mikrofonu için de giriş olarak). Başka bir çıkış seçersen ses yalnız orada çalar.",
     out_both: "Windows ve Mac sesi birlikte", out_maconly: "Sadece Mac sesi (Windows sesleri kısılır)", out_win: "Sadece Windows sesi",
     mic: "Mikrofon", mic_mac: "Windows'ta ve Mac'te aynı anda çalışır. Mac uygulamaları onu Windows'taki mikrofonun adıyla görür.", mic_win: "Sadece Windows'ta",
     mic_missing: "Sanal mikrofon kurulu değil", mic_missing_sub: "Mac uygulamalarının Windows mikrofonunu kullanabilmesi için. Mac şifren bir kez sorulur.", install: "Kur",
     arrangement: "Fiziksel yerleşim", arrange_hint: "Monitörleri masandaki gibi sürükleyip yerleştir. İmleç geçişi bu düzeni izler.",
     computers: "Bilgisayarlar", monitors: "Monitörler", this_pc: "Bu PC", not_connected_l: "bağlı değil",
     win_id: "Windows kimliği", mac_id: "Mac kimliği", win_input: "Windows girişi", mac_input: "Mac girişi",
-    not_set: "Seç…", seen: "görünüyor", not_seen: "görünmüyor", rename: "Yeniden adlandır", show_win: "Windows'u göster", show_mac: "Mac'i göster",
+    not_set: "Seç…", seen: "görünüyor", not_seen: "görünmüyor", rename: "Yeniden adlandır", set_main: "Ana ekran yap", is_main_badge: "Ana ekran", show_win: "Windows'u göster", show_mac: "Mac'i göster",
     always: "her zaman", special: "config.toml'daki özel geçiş yöntemini kullanıyor (ör. LG alternatif protokolü).",
     special_change: "Buradan değiştirirsen bu yöntem standart DDC/CI ile değişir.",
     read_inputs: "Monitör girişlerini oku (DDC/CI)", reading: "Okunuyor…",
@@ -778,7 +774,10 @@ function renderHome(here, mons) {
     if (!F.searching && !list.length && !window.__searched) { window.__searched = true; send({ cmd: "discover" }); }
   }
   $("layoutcard").hidden = !mons.length;
-  drawLayout($("layout"), mons, false);
+  if (TAB === "home") {
+    const homeData = mons.map((m) => [m.index, m.name, m.x, m.y, m.w, m.h, m.source, m.fixed, m.primary]);
+    rebuild("home_layout", $("layout"), [homeData, $("layout").clientWidth], () => drawLayout($("layout"), mons, false));
+  }
 
   seg($("control"), S.control, S.connected, (v) => send({ cmd: "control", to: v }));
   const A = S.audio || {};
@@ -786,12 +785,12 @@ function renderHome(here, mons) {
   // No audio settings: everything crosses over by itself.  Only a status.
   void HS;
   $("hswhere").hidden = true;
-  $("hssub").textContent = !S.connected ? "" : (A.headset_on_mac || A.win_to_mac) ? t("hs_now_mac") : t("hs_now_win");
+  $("hssub").textContent = !S.connected ? "" : S.here === "win"
+    ? (A.vcable ? (A.headset_on_mac ? t("hs_win_fwd") : t("hs_win_pick")).replace("{0}", A.mac_output || "Mac") : "")
+    : (A.headset_on_mac || A.win_to_mac) ? t("hs_now_mac") : t("hs_now_win");
   $("aoutrow").hidden = true;
   $("amic").closest(".row").hidden = true;
-  $("macinrow").hidden = true;
-  $("macsleeprow").hidden = true;
-  $("hsmicrow").hidden = !(A.headset_on_mac || A.win_to_mac) || !!A.vcable;
+  $("hsmicrow").hidden = S.here === "win" ? !!A.vcable : (!(A.headset_on_mac || A.win_to_mac) || !!A.vcable);
   $("hsmicsub").textContent = !A.vcable ? t("hs_mic_need") : (A.mac_mic_live ? t("hs_mic_live") : t("hs_mic_ok"));
   $("vcbtn").hidden = !!A.vcable;
   $("vcbtn").onclick = () => send({ cmd: "install_vbcable" });
@@ -862,13 +861,13 @@ function drawLayout(L, mons, edit) {
   if (!L.offsetParent) return; // hidden tab: measure when shown
   const gap = edit ? 0 : 10;
   const g = geometry(L, mons, gap);
-  L.style.height = (g.maxy - g.miny) * g.sc + 2 * g.oy + (edit ? 0 : 14) + "px";
+  L.style.height = Math.round((g.maxy - g.miny) * g.sc + 2 * g.oy + (edit ? 0 : 14)) + "px";
   L.innerHTML = "";
   const order = mons.slice().sort((a, b) => a.x - b.x);
   order.forEach((m, k) => {
     const d = document.createElement("div");
     const src = m.fixed || m.source || "unknown";
-    d.className = "mon " + src + (m.cursor ? " cursor" : "");
+    d.className = "mon " + src;
     d.style.left = g.ox + (m.x - g.minx) * g.sc + (edit ? 0 : k * gap) + "px";
     d.style.top = g.oy + (m.y - g.miny) * g.sc + "px";
     d.style.width = Math.max(m.w * g.sc - (edit ? 2 : 0), 10) + "px";
@@ -959,8 +958,8 @@ function renderMonitors(here, mons) {
   $("mon_empty").textContent = ok ? t("no_monitors") : t("connect_first");
   if (!ok || !mons.length) return;
   if (TAB === "monitors") {
-    const arrData = mons.map((m) => [m.index, m.name, m.x, m.y, m.w, m.h, m.source, m.fixed, m.cursor]);
-    rebuild("arr", $("arr"), arrData, () => drawLayout($("arr"), mons, true));
+    const arrData = mons.map((m) => [m.index, m.name, m.x, m.y, m.w, m.h, m.source, m.fixed, m.primary]);
+    rebuild("arr", $("arr"), [arrData, $("arr").clientWidth], () => drawLayout($("arr"), mons, true));
   }
   rebuild("computers", $("computers"), [S.win_name, S.peer, S.connected, LANG], () => {
     $("computers").innerHTML =
@@ -972,11 +971,12 @@ function renderMonitors(here, mons) {
   $("probe").textContent = mons.some((m) => m.probing) ? t("reading") : t("read_inputs");
   $("probe").onclick = () => send({ cmd: "probe_inputs" });
 
-  const data = mons.map((m) => [m.index, m.name, m.win_id, m.mac_id, m.win_seen, m.mac_seen, m.win_input, m.mac_input, m.inputs, m.source, m.fixed, m.special]);
+  const data = mons.map((m) => [m.index, m.name, m.win_id, m.mac_id, m.win_seen, m.mac_seen, m.win_input, m.mac_input, m.inputs, m.source, m.fixed, m.special, m.is_main]);
   rebuild("mlist", $("mlist"), data, () => {
     $("mlist").innerHTML = mons.map((m) => {
       const src = m.fixed || m.source;
       const badge = src ? `<span class="badge ${src}">${esc(NAMES[src])}${m.fixed ? " · " + esc(t("always")) : ""}</span>` : "";
+      const mainBadge = !m.fixed && m.is_main ? `<span class="badge">${esc(t("is_main_badge"))}</span>` : "";
       const rows = [
         `<div class="kv"><span>${esc(t("win_id"))}</span><div class="v"><code>${esc(m.win_id || "—")}</code><i class="dot ${m.win_seen ? "on" : ""}" title="${esc(m.win_seen ? t("seen") : t("not_seen"))}"></i></div></div>`,
         `<div class="kv"><span>${esc(t("mac_id"))}</span><div class="v"><code>${esc(m.mac_id || "—")}</code><i class="dot ${m.mac_seen ? "on" : ""}" title="${esc(m.mac_seen ? t("seen") : t("not_seen"))}"></i></div></div>`,
@@ -986,32 +986,53 @@ function renderMonitors(here, mons) {
         rows.push(`<div class="kv"><span>${esc(t("mac_input"))}</span><div class="v">${inputSelect(m, "mac")}</div></div>`);
       }
       const note = m.special && !m.fixed ? `<div class="hint" style="margin:6px 0 0">${esc(t("special"))} ${esc(t("special_change"))}</div>` : "";
-      const btns = m.fixed ? "" : `<div class="btns"><button class="btn small" data-show="win" data-mon="${m.index}">${esc(t("show_win"))}</button><button class="btn small" data-show="mac" data-mon="${m.index}">${esc(t("show_mac"))}</button></div>`;
-      return `<div class="card"><div class="mhead"><b>${esc(m.name)}</b>${badge}<button class="linkbtn" data-rename="${m.index}">${esc(t("rename"))}</button></div><div class="mlist">${rows.join("")}</div>${note}${btns}</div>`;
+      const mainBtn = !m.fixed && !m.is_main ? `<button class="btn small" data-primary="${m.index}">${esc(t("set_main"))}</button>` : "";
+      const btns = m.fixed ? "" : `<div class="btns"><button class="btn small" data-show="win" data-mon="${m.index}">${esc(t("show_win"))}</button><button class="btn small" data-show="mac" data-mon="${m.index}">${esc(t("show_mac"))}</button>${mainBtn}</div>`;
+      return `<div class="card"><div class="mhead"><b>${esc(m.name)}</b>${mainBadge}${badge}<button class="linkbtn" data-rename="${m.index}">${esc(t("rename"))}</button></div><div class="mlist">${rows.join("")}</div>${note}${btns}</div>`;
     }).join("");
     $$("#mlist select").forEach((s) => s.onchange = () => send({ cmd: "mon_input", mon: +s.dataset.mon, to: s.dataset.to, value: +s.value }));
     $$("#mlist [data-show]").forEach((b) => b.onclick = () => send({ cmd: "source", mon: +b.dataset.mon, to: b.dataset.show }));
+    $$("#mlist [data-primary]").forEach((b) => b.onclick = () => send({ cmd: "mon_primary", mon: +b.dataset.primary }));
     $$("#mlist [data-rename]").forEach((b) => b.onclick = () => {
       const head = b.parentElement;
       const name = head.querySelector("b");
+      if (!name) return;
+      const oldText = name.textContent;
       const inp = document.createElement("input");
-      inp.type = "text"; inp.value = name.textContent; inp.style.flex = "1";
+      inp.type = "text"; inp.value = oldText; inp.style.flex = "1";
       name.replaceWith(inp);
       inp.focus(); inp.select();
-      const done = (ok) => { if (ok && inp.value.trim() && inp.value.trim() !== name.textContent) send({ cmd: "mon_rename", mon: +b.dataset.rename, name: inp.value.trim() }); sigs.mlist = null; inp.blur(); render(); };
+      let finished = false;
+      const done = (ok) => {
+        if (finished) return;
+        finished = true;
+        const next = inp.value.trim();
+        if (ok && next && next !== oldText) send({ cmd: "mon_rename", mon: +b.dataset.rename, name: next });
+        sigs.mlist = null; sigs.hk = null; sigs.home_layout = null; sigs.arr = null;
+        render();
+      };
       inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); };
-      inp.onblur = () => { if (document.body.contains(inp)) done(true); };
+      inp.onblur = () => done(true);
     });
   });
 }
 
+// Case-insensitive lookup for a monitor's operation in a hotkey's sources map.
+function srcOp(h, name) {
+  const s = h.sources || {};
+  if (name in s) return s[name];
+  const low = name.toLowerCase();
+  for (const k in s) if (k.toLowerCase() === low) return s[k];
+  return undefined;
+}
+
 // What a hotkey does, one line per effect (monitor names come from the
-// person's own config).
+// person's own config / user-chosen monitor names).
 function hkLines(h, mons) {
   if (h.bind == null) return { lines: [t("invalid")], bad: true };
   const L = [];
   for (const m of mons) {
-    const op = (h.sources || {})[m.name];
+    const op = srcOp(h, m.name);
     if (op === "win") L.push(t("l_show").replace("{m}", m.name).replace("{c}", "Windows"));
     else if (op === "mac") L.push(t("l_show").replace("{m}", m.name).replace("{c}", "Mac"));
     else if (op === "toggle") L.push(t("l_toggle").replace("{m}", m.name));
@@ -1048,7 +1069,7 @@ function renderHotkeys(here, mons) {
       let ed = "";
       if (open) {
         const srcOpts = [["keep", t("keep")], ["win", "Windows"], ["mac", "Mac"], ["toggle", t("toggle")]];
-        const rows = mons.filter((m) => !m.fixed).map((m) => `<div class="kv"><span>${esc(m.name)}</span><div class="v">${sel("src:" + m.name, (h.sources || {})[m.name] || "keep", srcOpts)}</div></div>`);
+        const rows = mons.filter((m) => !m.fixed).map((m) => `<div class="kv"><span>${esc(m.name)}</span><div class="v">${sel("src:" + m.name, srcOp(h, m.name) || "keep", srcOpts)}</div></div>`);
         rows.push(`<div class="kv"><span>${esc(t("kbm"))}</span><div class="v">${sel("control", h.control || "keep", [["keep", t("keep")], ["dynamic", t("dynamic")], ["win", "Windows"], ["mac", "Mac"]])}</div></div>`);
         rows.push(`<div class="kv"><span>${esc(t("headset_short"))}</span><div class="v">${sel("audio_output", h.audio_output || "keep", [["keep", t("keep")], ["win", "Windows"], ["mac", t("both")], ["toggle", t("toggle")]])}</div></div>`);
         ed = `<div class="hked">${rows.join("")}<div class="btns" style="justify-content:flex-end"><button class="btn small danger" data-del>${esc(t("delete"))}</button></div></div>`;
@@ -1103,12 +1124,6 @@ function renderSettings(here) {
       $("powersel").innerHTML = opts.sort((a, b) => a - b).map((m) => `<option value="${m}" ${m === PW.minutes ? "selected" : ""}>${m} ${esc(t("min"))}</option>`).join("");
     });
     $("powersel").onchange = () => send({ cmd: "power", mode: "custom", minutes: +$("powersel").value });
-  }
-  $("macsleeprow").hidden = here !== "win";
-  if (here === "win") {
-    $("macsleepsub").textContent = S.connected ? t("macsleep_awake") : t("macsleep_asleep");
-    $("macsleepbtn").textContent = t(S.connected ? "macsleep_btn" : "macwake_btn");
-    $("macsleepbtn").onclick = () => send({ cmd: S.connected ? "mac_sleep" : "mac_wake" });
   }
   $("pair_win").hidden = here !== "win";
   $("pair_mac").hidden = here !== "mac";
@@ -1191,7 +1206,7 @@ window.addEventListener("mousedown", (e) => {
   if (b && !(b === "MButton" && !(e.ctrlKey || e.altKey || e.shiftKey))) { e.preventDefault(); finish(b, e); }
 });
 
-for (const b of $$("#tabs button")) b.onclick = () => { TAB = b.dataset.tab; recording = -1; sigs.arr = null; $("scroll").scrollTop = 0; render(); };
+for (const b of $$("#tabs button")) b.onclick = () => { TAB = b.dataset.tab; recording = -1; sigs.arr = null; sigs.home_layout = null; $("scroll").scrollTop = 0; render(); };
 $("quit").onclick = () => send({ cmd: "quit" });
 $("pairyes").onclick = () => send({ cmd: "pair", accept: true });
 $("pairno").onclick = () => send({ cmd: "pair", accept: false });
@@ -1222,8 +1237,20 @@ function devRows(here) {
   }
   const L = (TEST.tab === "in" ? A.win_inputs : A.win_outputs) || {};
   const cur = (TEST.tab === "in" ? A.win_input : A.win_output) || "";
-  const rows = [{ key: "", name: t("t_default") + (L.default ? " (" + L.default + ")" : ""), type: "", on: !cur }];
-  for (const n of L.list || []) rows.push({ key: n, name: n, type: n === L.default ? t("t_default") : "", on: !!cur && n.toLowerCase().includes(cur.toLowerCase()) });
+  // Each device once, Windows-style: its own name, with the driver part
+  // ("Steam Streaming Speakers") under it.  VB-CABLE's driver part is
+  // dropped: the endpoint carries the Mac headset's name.
+  const rows = [], seen = new Set();
+  for (const n of L.list || []) {
+    const m = /^(.*?) \((.*)\)$/.exec(n);
+    let name = m ? m[1] : n, sub = m ? m[2] : "";
+    if (/VB-Audio|Virtual Cable/i.test(sub)) sub = "";
+    const id = (name + "|" + sub).toLowerCase();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const on = cur ? n.toLowerCase().includes(cur.toLowerCase()) : n === L.default;
+    rows.push({ key: n, name, sub, type: n === L.default ? t("t_default") : "", on });
+  }
   return rows;
 }
 function renderTest(here) {
@@ -1238,7 +1265,7 @@ function renderTest(here) {
   $("testout").hidden = TEST.tab !== "out";
   const rows = devRows(here);
   rebuild("devlist", $("devlist"), [rows, TEST.tab], () => {
-    $("devlist").innerHTML = rows.map((r, i) => `<div class="dev ${r.on ? "on" : ""}" data-i="${i}"><span>${esc(r.name)}</span><span>${esc(r.type)}</span></div>`).join("");
+    $("devlist").innerHTML = rows.map((r, i) => `<div class="dev ${r.on ? "on" : ""}" data-i="${i}"><span>${esc(r.name)}${r.sub ? `<small>${esc(r.sub)}</small>` : ""}</span><span>${esc(r.type)}</span></div>`).join("");
     for (const el of $("devlist").children) el.onclick = () => {
       const r = rows[+el.dataset.i];
       if (here === "mac") send({ cmd: "mac_default_dev", id: r.key, input: TEST.tab === "in" });
@@ -1283,7 +1310,13 @@ function onLevel(L) {
 }
 
 window.glide = { update(s) { S = s; render(); }, level(l) { onLevel(l); } };
-window.addEventListener("resize", () => { for (const k in sigs) delete sigs[k]; render(); });
+let lastW = window.innerWidth, lastH = window.innerHeight;
+window.addEventListener("resize", () => {
+  if (window.innerWidth === lastW && window.innerHeight === lastH) return;
+  lastW = window.innerWidth; lastH = window.innerHeight;
+  sigs.home_layout = null; sigs.arr = null;
+  render();
+});
 applyPrefs();
 send({ cmd: "ready" });
 </script>

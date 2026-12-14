@@ -33,7 +33,9 @@ pub fn after_switch(shared: &Arc<Shared>) {
         // (The first version used ChangeDisplaySettingsEx per display and could
         // leave the layout half-applied; this one is a single SetDisplayConfig.)
         if cfg.windows.primary_follows && PRIMARY_ENABLED {
-            if set_primary(&sh, &cfg.mac.primary) {
+            let want = cfg.primary_id();
+            if set_primary(&sh, &want) {
+                crate::hub::note_own_switch();
                 // Wait for Windows to apply the new layout, then re-read it.
                 std::thread::sleep(Duration::from_millis(700));
                 crate::hub::refresh_win_displays(&sh);

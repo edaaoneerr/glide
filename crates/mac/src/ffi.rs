@@ -48,6 +48,7 @@ pub const kCGEventOtherMouseUp: u32 = 26;
 pub const kCGEventOtherMouseDragged: u32 = 27;
 
 // CGEventField
+pub const kCGMouseEventNumber: u32 = 0;
 pub const kCGMouseEventClickState: u32 = 1;
 pub const kCGMouseEventButtonNumber: u32 = 3;
 pub const kCGMouseEventDeltaX: u32 = 4;

@@ -317,6 +317,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             resize_web(hwnd);
             0
         }
+        0x02E0 => {
+            // WM_DPICHANGED: adopt the suggested DPI-scaled rect once and keep WebView synced.
+            if lp != 0 {
+                let r = &*(lp as *const RECT);
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                resize_web(hwnd);
+            }
+            0
+        }
         WM_ERASEBKGND => 1,
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }

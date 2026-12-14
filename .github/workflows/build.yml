@@ -165,22 +165,38 @@ jobs:
           NOTES="src/packaging/release-notes.md"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             # The tag already exists: attach the binaries to it.
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            NEW_TAG="$GITHUB_REF_NAME"
+            gh release create "$NEW_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
               --title "Glide $V" --notes-file "$NOTES" --generate-notes \
               dist/glide-windows/glide.exe dist/glide-macos/glide-mac.zip
+            # Keep only the latest stable release (never touches pre-releases).
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq ".[] | select((.prerelease | not) and .tag_name != \"$NEW_TAG\") | .tag_name" |
+            while read -r T; do
+              echo "removing old stable release $T"
+              gh release delete "$T" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+            done
           else
-            PRE=""; KIND="Stable build"
-            if [ "${{ inputs.channel }}" != "stable" ]; then PRE="--prerelease"; KIND="Test build (Beta channel)"; fi
-            gh release create "v$V" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" $PRE \
+            NEW_TAG="v$V"
+            PRE=""; LATEST="--latest"; KIND="Stable build"
+            if [ "${{ inputs.channel }}" != "stable" ]; then PRE="--prerelease"; LATEST=""; KIND="Test build (Beta channel)"; fi
+            gh release create "$NEW_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" $PRE $LATEST \
               --title "Glide $V" --notes "$KIND ${{ github.run_number }} from ${{ github.ref_name }} @ ${GITHUB_SHA::7}" \
               dist/glide-windows/glide.exe dist/glide-macos/glide-mac.zip
-            # Only one test build at a time: drop the older pre-releases (and
-            # their tags).  Stable releases are never touched.
             if [ -n "$PRE" ]; then
+              # Beta/test build: only replace older pre-releases; never touch stable releases.
               gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-                --jq ".[] | select(.prerelease and .tag_name != \"v$V\") | .tag_name" |
+                --jq ".[] | select(.prerelease and .tag_name != \"$NEW_TAG\") | .tag_name" |
               while read -r T; do
                 echo "removing old test build $T"
+                gh release delete "$T" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+              done
+            else
+              # Stable/latest build: keep only the newest stable release.
+              gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                --jq ".[] | select((.prerelease | not) and .tag_name != \"$NEW_TAG\") | .tag_name" |
+              while read -r T; do
+                echo "removing old stable release $T"
                 gh release delete "$T" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
               done
             fi

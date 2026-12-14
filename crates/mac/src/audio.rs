@@ -522,6 +522,31 @@ pub static MAC_MIC_RUNNING: AtomicBool = AtomicBool::new(false);
 
 fn note_win_hello(s: &[i16]) {
     *WIN_WANTS_MIC.lock().unwrap() = Some((s.first().is_some_and(|&v| v != 0), std::time::Instant::now()));
+    *WIN_FORWARDS.lock().unwrap() = Some((s.get(1).is_some_and(|&v| v != 0), std::time::Instant::now()));
+}
+
+/// Windows' output is "the Mac" (VB-CABLE under this Mac's headset name):
+/// Windows sends its sound, it plays here on the current output.
+static WIN_FORWARDS: Mutex<Option<(bool, std::time::Instant)>> = Mutex::new(None);
+
+fn win_forwards() -> bool {
+    WIN_FORWARDS.lock().unwrap().is_some_and(|(w, t)| w && t.elapsed() < Duration::from_secs(2))
+}
+
+/// Tell Windows the current output (it names VB-CABLE after a headset).
+fn send_output_name(dev: AudioObjectID) {
+    static SENT: Mutex<Option<(String, bool)>> = Mutex::new(None);
+    if dev == 0 {
+        return;
+    }
+    let name = unsafe { get_string(dev, b"lnam") }.unwrap_or_default();
+    let bt = transport(dev) == "bluetooth";
+    let mut s = SENT.lock().unwrap();
+    if s.as_ref() == Some(&(name.clone(), bt)) {
+        return;
+    }
+    *s = Some((name.clone(), bt));
+    crate::agent::send(AgentMsg::MacAudio { output: name, bluetooth: bt });
 }
 
 fn win_wants_mic() -> bool {
@@ -581,6 +606,8 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
     let watch_headset = HEADSET_MODE.lock().unwrap().as_str() != "win";
     let (out_dev, on_mac) = headset_here();
     HEADSET_ON_MAC.store(on_mac, Ordering::Relaxed);
+    send_output_name(out_dev);
+    let fwd = win_forwards();
     // A headset on the Mac keeps its own microphone as the Mac's input.
     if routes.mic_to_mac && mic_driver_installed() && !on_mac {
         take_default_input();
@@ -626,8 +653,9 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
                     let _ = ka.sock.send_to(&ka.crypto.seal(K_HELLO, seq, &[want as i16, on_mac as i16]), ka.to);
                     last = Some((want, std::time::Instant::now()));
                 }
-                // Headset microphone -> Windows, only while a Windows app records.
-                let cap = on_mac && win_wants_mic();
+                // Headset microphone -> Windows, only while a Windows app
+                // records from it (VB-CABLE under this headset's name).
+                let cap = win_wants_mic();
                 if cap != capturing {
                     capturing = cap;
                     if cap {
@@ -644,8 +672,9 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
                 if watch_headset && checked.elapsed() >= Duration::from_secs(1) {
                     checked = std::time::Instant::now();
                     let (d, on) = headset_here();
-                    if on != on_mac || (on && d != out_dev) {
-                        info!("audio: headset {} the Mac", if on { "on" } else { "no longer on" });
+                    let f = win_forwards();
+                    if on != on_mac || f != fwd || ((on || f) && d != out_dev) {
+                        info!("audio: headset {} the Mac, Windows sound {}", if on { "on" } else { "not on" }, if f { "sent here" } else { "not sent here" });
                         std::thread::spawn(reapply); // joins this thread: not from here
                         break;
                     }
@@ -718,8 +747,9 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
             }
         }
     }
-    if !routes.mic_to_mac && on_mac {
-        // No microphone receiver running: one just for Windows' sound.
+    if !routes.mic_to_mac {
+        // No microphone receiver running: one just for Windows' sound and
+        // its keepalive (which says whether Windows sends its sound).
         let rx = sh.clone();
         eng.threads.push(std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
@@ -736,16 +766,19 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
             }
         }));
     }
-    if on_mac {
-        // Headset on the Mac: Mac sound is left alone (no tap, nothing
-        // muted) and Windows' sound plays here, mixed by macOS.
+    if fwd {
+        // Windows' output is this Mac: its sound plays here on the current
+        // output, mixed by macOS; Mac sound is left alone (no tap).
         match unsafe { start_play(&sh, out_dev) } {
             Ok(p) => {
                 eng.play = Some(p);
-                state(true, "Windows sesi Mac'teki kulaklıkta".into());
+                state(true, "Windows sesi Mac'te çalıyor".into());
             }
             Err(e) => state(false, e),
         }
+    } else if on_mac {
+        // A headset on the Mac: Mac sound stays here.
+        state(true, "Mac sesi Mac'te kalıyor".into());
     } else if routes.out_to_mac {
         match unsafe { start_tap(&sh) } {
             Ok(t) => {
@@ -981,7 +1014,12 @@ impl MicIn {
 }
 
 unsafe fn start_capture(sh: &Arc<Shared>) -> Result<MicIn, String> {
-    let dev = get_u32(SYSTEM, b"dIn ").unwrap_or(0);
+    let mut dev = get_u32(SYSTEM, b"dIn ").unwrap_or(0);
+    if dev != 0 && our_mic() == Some(dev) {
+        // Our virtual mic is the default input (Windows' microphone): use
+        // the real one it replaced.
+        dev = PREV_INPUT.lock().unwrap().unwrap_or(0);
+    }
     if dev == 0 {
         return Err("no input device".into());
     }

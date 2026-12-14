@@ -53,6 +53,34 @@ pub fn accessibility_ok(prompt: bool) -> bool {
     }
 }
 
+pub fn status_item() -> Id {
+    STATUS_ITEM.load(Ordering::Acquire)
+}
+
+pub fn refresh_status_rect() {
+    on_main(Box::new(|| unsafe {
+        let item = STATUS_ITEM.load(Ordering::Acquire);
+        if !item.is_null() {
+            crate::panel::update_status_rect(item);
+        }
+    }));
+}
+
+pub fn popup_status_menu() {
+    crate::panel::note_status_click();
+    on_main(Box::new(|| unsafe {
+        let item = STATUS_ITEM.load(Ordering::Acquire);
+        if item.is_null() {
+            return;
+        }
+        crate::panel::hide();
+        let menu = MENU.load(Ordering::Acquire);
+        if !menu.is_null() {
+            msg!((); item, "popUpStatusItemMenu:", menu => Id);
+        }
+    }));
+}
+
 pub fn refresh_title() {
     on_main(Box::new(|| unsafe {
         let item = STATUS_ITEM.load(Ordering::Acquire);
@@ -73,6 +101,7 @@ pub fn refresh_title() {
                 msg!((); button, "setTitle:", nsstring(text) => Id);
             }
         }
+        crate::panel::update_status_rect(item);
         crate::panel::render();
     }));
 }
@@ -169,19 +198,33 @@ pub fn quit() {
 }
 
 /// Left click: panel.  Right click or Ctrl+click: the classic menu.
+/// Fires on MouseDown and dispatches asynchronously so AppKit never enters a
+/// blocking `trackMouse:untilMouseUp:` loop when clicked via CGEventPost.
 extern "C" fn status_clicked(_this: Id, _cmd: Sel, _sender: Id) {
     unsafe {
         let item = STATUS_ITEM.load(Ordering::Acquire);
+        if item.is_null() {
+            return;
+        }
+        let button = msg!(Id; item, "button");
+        if !button.is_null() {
+            msg!((); button, "highlight:", false => bool);
+        }
         let app = msg!(Id; class("NSApplication"), "sharedApplication");
         let ev = msg!(Id; app, "currentEvent");
+        let ev_ty = if ev.is_null() { 0 } else { msg!(usize; ev, "type") };
         let right = !ev.is_null()
-            && (msg!(usize; ev, "type") == 4 || (msg!(usize; ev, "modifierFlags") & (1 << 18)) != 0);
+            && (ev_ty == 3 || ev_ty == 4 || (msg!(usize; ev, "modifierFlags") & (1 << 18)) != 0);
+        crate::panel::note_status_click();
         if right {
-            crate::panel::hide();
-            let menu = MENU.load(Ordering::Acquire);
-            msg!((); item, "popUpStatusItemMenu:", menu => Id);
+            popup_status_menu();
         } else {
-            crate::panel::toggle(item);
+            on_main(Box::new(|| unsafe {
+                let item = STATUS_ITEM.load(Ordering::Acquire);
+                if !item.is_null() {
+                    crate::panel::toggle(item);
+                }
+            }));
         }
     }
 }
@@ -279,6 +322,10 @@ unsafe extern "C" fn tap_cb(_p: *mut c_void, ty: u32, e: CGEventRef, _user: *mut
         crate::inject::show_cursor();
     }
     let p = CGEventGetLocation(e);
+    if ty == kCGEventLeftMouseDown || ty == kCGEventRightMouseDown {
+        crate::panel::on_global_mouse_down(p.x, p.y);
+        return e;
+    }
     if !ours {
         // The Mac's own mouse pushing an outer edge (toward Windows)?
         crate::reverse::check_edge(ty, e, p.x, p.y);
@@ -349,7 +396,9 @@ pub fn run_app() {
         let button = msg!(Id; item, "button");
         msg!((); button, "setTarget:", del => Id);
         msg!((); button, "setAction:", sel("statusClicked:") => Sel);
-        msg!(isize; button, "sendActionOn:", 20usize => usize); // left/right mouse up
+        // Trigger on mouse down (standard macOS menu bar behavior) so clicking
+        // the icon never enters a blocking modal mouse-up tracking loop.
+        msg!(isize; button, "sendActionOn:", 10usize => usize); // left/right mouse down
         // The two Glide screens (bright = connected, faded = not); text if
         // the images are missing, e.g. when run outside the .app bundle.
         let res = std::env::current_exe().ok().and_then(|e| e.parent()?.parent().map(|c| c.join("Resources")));
@@ -375,9 +424,10 @@ pub fn run_app() {
         CGDisplayRegisterReconfigurationCallback(display_cb, null_mut());
 
         // Listen-only (cannot delay events): keeps the Mac's own cursor off
-        // displays that show Windows and notices it pushing toward Windows.
+        // displays that show Windows, notices it pushing toward Windows, and
+        // dismisses the non-activating panel on outside clicks.
         if agent::get().cfg.mac.confine_local_cursor || crate::reverse::available() {
-            let mask: u64 = (1 << 5) | (1 << 6) | (1 << 7) | (1 << 27);
+            let mask: u64 = (1 << 1) | (1 << 3) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 27);
             let tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask, tap_cb, null_mut());
             if tap.is_null() {
                 warn!("confine tap unavailable (permission?)");
