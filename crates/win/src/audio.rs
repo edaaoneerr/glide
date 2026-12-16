@@ -333,7 +333,7 @@ impl Engine {
         let crypto = Arc::new(Crypto::new(key));
         let stop = Arc::new(AtomicBool::new(false));
         let mac_addr: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
-        let jitter = Arc::new(Mutex::new(Jitter::new(2, cfg.buffer_ms)));
+        let jitter = Arc::new(Mutex::new(Jitter::new(2, cfg.buffer_ms).adaptive(150)));
         let mac_mic = Arc::new(Mutex::new(Jitter::new(1, cfg.buffer_ms)));
         let host = cpal::default_host();
 
@@ -564,10 +564,15 @@ impl Engine {
                 } else {
                     frame
                 };
-                seq += 1;
                 let to = *addr.lock().unwrap();
                 if let Some(to) = to {
-                    let _ = sock.send_to(&crypto.seal(K_WIN_OUT, seq, to_send), to);
+                    // Two 5 ms packets of ~985 bytes: one 10 ms packet
+                    // (1945 bytes) is split into two IP fragments, and
+                    // losing either on Wi-Fi lost all 10 ms.
+                    for half in to_send.chunks(FRAMES) {
+                        seq += 1;
+                        let _ = sock.send_to(&crypto.seal(K_WIN_OUT, seq, half), to);
+                    }
                     LOOP_SENT.fetch_add(1, Ordering::Relaxed);
                 }
             });

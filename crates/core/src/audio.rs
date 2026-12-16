@@ -95,13 +95,23 @@ impl Crypto {
 /// Jitter buffer for interleaved samples at 48 kHz.  Starts playing once
 /// `target` frames are queued, plays silence on underrun and re-primes, and
 /// drops the oldest audio when latency grows past `target + slack`.
+///
+/// Adaptive buffers (Windows' sound over Wi-Fi) grow their target by 20 ms
+/// after each underrun, up to a maximum, and shrink it back by 10 ms after
+/// 20 s without one.  A lost packet or two is filled with the previous
+/// packet (keeps timing), and an underrun fades out instead of clicking.
 pub struct Jitter {
     ch: usize,
     q: VecDeque<i16>,
     target: usize,
+    min_target: usize,
+    max_target: usize,
     slack: usize,
     primed: bool,
     last_seq: Option<u64>,
+    last_chunk: Vec<i16>,
+    last_out: Vec<i16>,
+    calm: usize,
     pub underruns: u64,
     pub drops: u64,
 }
@@ -109,7 +119,28 @@ pub struct Jitter {
 impl Jitter {
     pub fn new(ch: usize, target_ms: u32) -> Jitter {
         let target = (RATE as usize * target_ms as usize / 1000).max(FRAMES);
-        Jitter { ch, q: VecDeque::new(), target, slack: FRAMES * 4, primed: false, last_seq: None, underruns: 0, drops: 0 }
+        Jitter {
+            ch,
+            q: VecDeque::new(),
+            target,
+            min_target: target,
+            max_target: target,
+            slack: FRAMES * 4,
+            primed: false,
+            last_seq: None,
+            last_chunk: Vec::new(),
+            last_out: vec![0; ch],
+            calm: 0,
+            underruns: 0,
+            drops: 0,
+        }
+    }
+
+    /// Let the target grow up to `max_ms` while the network is jittery.
+    pub fn adaptive(mut self, max_ms: u32) -> Jitter {
+        self.max_target = (RATE as usize * max_ms as usize / 1000).max(self.target);
+        self.slack = self.slack.max(self.target);
+        self
     }
 
     pub fn push(&mut self, seq: u64, s: &[i16]) {
@@ -117,9 +148,19 @@ impl Jitter {
             if seq <= l {
                 return; // late or duplicate
             }
+            // One or two packets lost: repeat the last one so the stream
+            // keeps its timing (a gap would shorten the buffer and click).
+            let lost = seq - l - 1;
+            if self.primed && (1..=2).contains(&lost) && self.last_chunk.len() == s.len() {
+                for _ in 0..lost {
+                    self.q.extend(self.last_chunk.iter().copied());
+                }
+            }
         }
         self.last_seq = Some(seq);
         self.q.extend(s.iter().copied());
+        self.last_chunk.clear();
+        self.last_chunk.extend_from_slice(s);
         let max = (self.target + self.slack) * self.ch;
         if self.q.len() > max {
             let excess = self.q.len() - self.target * self.ch;
@@ -134,6 +175,7 @@ impl Jitter {
         if !self.primed {
             if self.q.len() >= self.target * self.ch {
                 self.primed = true;
+                self.calm = 0;
             } else {
                 out.fill(0);
                 return false;
@@ -142,16 +184,41 @@ impl Jitter {
         if self.q.len() < out.len() {
             self.primed = false;
             self.underruns += 1;
-            let n = self.q.len();
-            for (o, s) in out.iter_mut().zip(self.q.drain(..)) {
+            if self.target < self.max_target {
+                self.target = (self.target + RATE as usize / 50).min(self.max_target);
+                self.slack = self.slack.max(self.target);
+            }
+            let n = self.q.len() - self.q.len() % self.ch;
+            for (o, s) in out.iter_mut().zip(self.q.drain(..n)) {
                 *o = s;
             }
-            out[n..].fill(0);
+            if n >= self.ch {
+                self.last_out.copy_from_slice(&out[n - self.ch..n]);
+            }
+            // Fade from the last sample to silence over ~2.5 ms.
+            let fade = (out.len() - n) / self.ch;
+            let len = fade.min(120).max(1);
+            for f in 0..fade {
+                let g = if f < len { 1.0 - (f + 1) as f32 / len as f32 } else { 0.0 };
+                for c in 0..self.ch {
+                    out[n + f * self.ch + c] = (self.last_out[c] as f32 * g) as i16;
+                }
+            }
+            self.last_out.fill(0);
             return n > 0;
         }
         let n = out.len();
         for (o, s) in out.iter_mut().zip(self.q.drain(..n)) {
             *o = s;
+        }
+        if n >= self.ch {
+            self.last_out.copy_from_slice(&out[n - self.ch..n]);
+        }
+        // 20 s without an underrun: try a shorter buffer again.
+        self.calm += n / self.ch;
+        if self.calm >= RATE as usize * 20 && self.target > self.min_target {
+            self.target = self.target.saturating_sub(RATE as usize / 100).max(self.min_target);
+            self.calm = 0;
         }
         true
     }
@@ -160,16 +227,23 @@ impl Jitter {
         (self.q.len() / self.ch.max(1) * 1000 / RATE as usize) as u32
     }
 
+    /// Queued frames and the target (for clock-drift correction).
+    pub fn fill(&self) -> (usize, usize) {
+        (self.q.len() / self.ch.max(1), self.target)
+    }
+
     pub fn reset(&mut self) {
         self.q.clear();
         self.primed = false;
         self.last_seq = None;
+        self.last_chunk.clear();
     }
 }
 
 /// Streaming linear resampler for interleaved f32 audio.
 pub struct Resampler {
     ch: usize,
+    base: f64,
     step: f64, // input frames per output frame
     pos: f64,
     prev: Vec<f32>,
@@ -177,7 +251,21 @@ pub struct Resampler {
 
 impl Resampler {
     pub fn new(ch: usize, from: u32, to: u32) -> Resampler {
-        Resampler { ch, step: from as f64 / to as f64, pos: 0.0, prev: vec![0.0; ch] }
+        let step = from as f64 / to as f64;
+        Resampler { ch, base: step, step, pos: 0.0, prev: vec![0.0; ch] }
+    }
+
+    /// Play slightly faster (> 1) or slower (< 1) than the nominal rate:
+    /// keeps a buffer fed by another computer's clock at its target.
+    pub fn set_speed(&mut self, speed: f64) {
+        self.step = self.base * speed.clamp(0.99, 1.01);
+    }
+
+    /// Speed for a buffer `fill` frames deep that should sit at `target`:
+    /// up to 0.5 % faster when too full, slower when too empty.
+    pub fn drift_speed(fill: usize, target: usize) -> f64 {
+        let err = (fill as f64 - target as f64) / target.max(1) as f64;
+        1.0 + (err * 0.005).clamp(-0.005, 0.005)
     }
 
     pub fn is_identity(&self) -> bool {
@@ -291,5 +379,31 @@ mod tests {
         o.clear();
         remix(&[0.5], 1, 2, &mut o);
         assert_eq!(o, vec![0.5, 0.5]);
+    }
+
+    #[test]
+    fn jitter_adapts_and_conceals() {
+        let mut j = Jitter::new(2, 30).adaptive(200);
+        let chunk = vec![1000i16; FRAMES * 2];
+        let mut out = vec![0i16; FRAMES * 2];
+        for seq in 1..=3 {
+            j.push(seq, &chunk);
+        }
+        assert!(j.pull(&mut out));
+        // Packet 4 lost: 5 arrives, 4 is filled with a copy.
+        j.push(5, &chunk);
+        assert_eq!(j.fill().0, FRAMES * 4);
+        let t0 = j.fill().1;
+        while j.pull(&mut out) && j.fill().0 >= FRAMES {}
+        j.pull(&mut out); // underrun
+        assert!(j.fill().1 > t0, "target grows after an underrun");
+        assert_eq!(*out.last().unwrap(), 0, "faded to silence");
+    }
+
+    #[test]
+    fn drift_speed_bounds() {
+        assert!((Resampler::drift_speed(100, 100) - 1.0).abs() < 1e-12);
+        assert!(Resampler::drift_speed(1000, 100) <= 1.005 + 1e-12);
+        assert!(Resampler::drift_speed(0, 100) >= 0.995 - 1e-12);
     }
 }

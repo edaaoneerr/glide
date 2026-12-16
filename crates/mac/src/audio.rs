@@ -530,7 +530,10 @@ fn note_win_hello(s: &[i16]) {
 static WIN_FORWARDS: Mutex<Option<(bool, std::time::Instant)>> = Mutex::new(None);
 
 fn win_forwards() -> bool {
-    WIN_FORWARDS.lock().unwrap().is_some_and(|(w, t)| w && t.elapsed() < Duration::from_secs(2))
+    // Hellos come every 500 ms over UDP; a Wi-Fi hiccup can hold them back
+    // for seconds.  Only an explicit "no" or 8 s of silence turns playback
+    // off (each flip rebuilt the audio engine: a gap every time).
+    WIN_FORWARDS.lock().unwrap().is_some_and(|(w, t)| w && t.elapsed() < Duration::from_secs(8))
 }
 
 /// Tell Windows the current output (it names VB-CABLE after a headset).
@@ -630,7 +633,9 @@ pub fn apply(routes: Routes, key: &[u8], port: u16, buffer_ms: u32, mic_device: 
         crypto: Crypto::new(&key),
         stop: AtomicBool::new(false),
         mic: Mutex::new(Jitter::new(1, buffer_ms)),
-        win: Mutex::new(Jitter::new(2, buffer_ms)),
+        // Windows' sound crosses Wi-Fi to the Mac: at least 60 ms, growing
+        // up to 250 ms while packets arrive late (crackling otherwise).
+        win: Mutex::new(Jitter::new(2, buffer_ms.max(60)).adaptive(250)),
     });
     let mut eng = Engine { sh: sh.clone(), tap: None, mic: None, play: None, threads: Vec::new() };
 
@@ -1127,6 +1132,13 @@ unsafe extern "C" fn play_proc(
     let bufs = AudioBufferList::bufs(out);
     let Some(b0) = bufs.first() else { return 0 };
     let frames = b0.bytes as usize / 4 / b0.channels.max(1) as usize;
+    // Windows' and the Mac's audio clocks differ slightly: play a touch
+    // faster or slower so the buffer stays at its target instead of
+    // running dry (gaps) or overflowing (dropped audio).
+    {
+        let (fill, target) = c.sh.win.lock().unwrap().fill();
+        c.rs.set_speed(Resampler::drift_speed(fill, target));
+    }
     while c.pending.len() < frames * 2 {
         c.sh.win.lock().unwrap().pull(&mut c.tmp16);
         c.tmpf.clear();
