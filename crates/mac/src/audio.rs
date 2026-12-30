@@ -338,14 +338,7 @@ unsafe fn set_default_input(dev: AudioObjectID) -> bool {
 
 /// Make the Glide microphone the Mac's default input, so apps (and macOS,
 /// which otherwise likes to pick an iPhone nearby) use it.
-static TAKEN: AtomicBool = AtomicBool::new(false);
-
 fn take_default_input() {
-    // Once per run: routes are re-applied often (every panel change), and
-    // forcing it each time undid the input the person chose by hand.
-    if TAKEN.swap(true, Ordering::Relaxed) {
-        return;
-    }
     unsafe {
         let Some(ours) = our_mic() else { return };
         let cur = get_u32(SYSTEM, b"dIn ").unwrap_or(0);
@@ -365,7 +358,6 @@ fn restore_default_input() {
         let ours = our_mic();
         if get_u32(SYSTEM, b"dIn ") == ours && set_default_input(prev) {
             info!("audio: default input restored");
-            TAKEN.store(false, Ordering::Relaxed);
         }
     }
 }
