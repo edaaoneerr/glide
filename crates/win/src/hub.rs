@@ -62,6 +62,8 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
     // with automatic input selection switch to it.  Put every monitor back
     // on the input it showed before (stage 1), then re-read (stage 2).
     let mut woke_at: Option<(Instant, u8, Computer)> = None;
+    // Windows' displays went dark by themselves (checked after a moment).
+    let mut win_dark_at: Option<Instant> = None;
 
     refresh_win_displays(&shared);
     // No startup DDC read-back: state.toml holds what Glide last did.
@@ -149,6 +151,17 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 display_change_at = Some((Instant::now(), true));
                 woke_at = Some((Instant::now(), 0, Computer::Win));
             }
+            Some(Event::WinDisplays { on }) => {
+                if on {
+                    if win_dark_at.take().is_none() && !WIN_PARKED.lock().unwrap().is_empty() {
+                        info!("Windows displays on again: {:?} stay on the Mac (switch them with the hotkey/panel)", WIN_PARKED.lock().unwrap());
+                    }
+                    WIN_PARKED.lock().unwrap().clear();
+                } else {
+                    info!("Windows displays off");
+                    win_dark_at = Some(Instant::now());
+                }
+            }
             Some(Event::ReloadConfig) => crate::reload_config(&shared),
             Some(Event::LocalClipboardRich(d)) => send_clip_rich(&shared, d),
             Some(Event::LocalClipboard(text)) => {
@@ -199,6 +212,16 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 let sh = shared.clone();
                 let gen = SWITCH_GEN.load(Ordering::Relaxed);
                 std::thread::spawn(move || reconcile_after_wake(&sh, by, gen));
+            }
+        }
+        if let Some(t) = win_dark_at {
+            // Give the Mac a moment to report its own displays: when both
+            // went dark together ([power]), nothing switched.
+            if t.elapsed() >= Duration::from_secs(4) {
+                win_dark_at = None;
+                if shared.connected() && !MAC_DARK.load(Ordering::Relaxed) && !crate::power::asleep() {
+                    park_win_monitors(&shared);
+                }
             }
         }
         if let Some(t) = mac_gone_at {
@@ -824,6 +847,37 @@ pub fn park_mac_monitors(shared: &Arc<Shared>, remember: bool) {
     if shared.control() == Computer::Mac {
         shared.input(InputCmd::GoLocal { point: None });
     }
+    shared.input(InputCmd::Refresh);
+    shared.tray_refresh();
+}
+
+/// Monitors that went over to the Mac because Windows' displays turned off.
+static WIN_PARKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Windows' displays turned off by themselves while the Mac is awake:
+/// monitors with automatic input selection now show the Mac.  Their input
+/// cannot be read back (LG answers nothing, ASUS keeps its old value), so
+/// the model follows what they do: Windows monitors -> Mac.
+fn park_win_monitors(shared: &Arc<Shared>) {
+    SWITCH_GEN.fetch_add(1, Ordering::Relaxed);
+    let names: Vec<String> = {
+        let mut w = shared.world.lock().unwrap();
+        let mut v = Vec::new();
+        for i in 0..w.monitors.len() {
+            if w.monitors[i].fixed.is_none() && w.sources[i] == Some(Computer::Win) {
+                w.sources[i] = Some(Computer::Mac);
+                v.push(w.monitors[i].name.clone());
+            }
+        }
+        v
+    };
+    if names.is_empty() {
+        return;
+    }
+    info!("Windows dark: {:?} now show the Mac (automatic input)", names);
+    *WIN_PARKED.lock().unwrap() = names;
+    crate::save_state(shared);
+    send_visible(shared);
     shared.input(InputCmd::Refresh);
     shared.tray_refresh();
 }
@@ -1757,6 +1811,15 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
         "mac_active" => crate::power::mac_active(shared),
         "audio_input" => {
             let name = v["name"].as_str().unwrap_or("").to_string();
+            // Chosen in Glide = chosen for all of Windows (apps, calls,
+            // dictation), as on the Mac: before, apps kept another device.
+            if !name.is_empty() {
+                let n = name.clone();
+                std::thread::spawn(move || match crate::vcable::set_default_device(&n, true) {
+                    Ok(()) => info!("audio: Windows default input -> {n}"),
+                    Err(e) => warn!("audio: Windows default input -> {n} failed: {e}"),
+                });
+            }
             edit_cfg(shared, |c| {
                 c.audio.win_input_device = name;
                 Ok(())
@@ -1766,6 +1829,15 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
         "mac_busy" => crate::power::mac_busy(),
         "audio_output" => {
             let name = v["name"].as_str().unwrap_or("").to_string();
+            // Chosen in Glide = chosen for all of Windows (apps, calls,
+            // dictation), as on the Mac: before, apps kept another device.
+            if !name.is_empty() {
+                let n = name.clone();
+                std::thread::spawn(move || match crate::vcable::set_default_device(&n, false) {
+                    Ok(()) => info!("audio: Windows default output -> {n}"),
+                    Err(e) => warn!("audio: Windows default output -> {n} failed: {e}"),
+                });
+            }
             edit_cfg(shared, |c| {
                 c.audio.win_output_device = name;
                 Ok(())

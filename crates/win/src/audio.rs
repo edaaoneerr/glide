@@ -311,6 +311,7 @@ struct Engine {
     _out: Option<cpal::Stream>,
     _inp: Option<cpal::Stream>,
     inp_on: bool,
+    mic_used: Option<std::time::Instant>,
     /// Windows' sound -> Mac (process loopback thread) while chosen.
     lp: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
     /// Mac headset mic -> VB-CABLE render stream, opened lazily ONLY while a
@@ -476,6 +477,7 @@ impl Engine {
             _out: out_stream,
             _inp: in_stream,
             inp_on: false,
+            mic_used: None,
             lp: None,
             _cable: None,
             mac_mic,
@@ -493,7 +495,15 @@ impl Engine {
     fn sync_mic(&mut self) {
         self.sync_loop();
         let Some(s) = self._inp.as_ref() else { return };
-        let want = MIC_WANTED.load(Ordering::Relaxed) || MIC_TONE.load(Ordering::Relaxed) > 0;
+        let asked = MIC_WANTED.load(Ordering::Relaxed) || MIC_TONE.load(Ordering::Relaxed) > 0;
+        // Apps (dictation above all) open and close the microphone again and
+        // again, and give up when the first moments are silent: keep the
+        // capture running for a minute after the last use so a reopened
+        // microphone has sound at once.
+        if asked {
+            self.mic_used = Some(std::time::Instant::now());
+        }
+        let want = asked || self.mic_used.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60));
         if want == self.inp_on {
             return;
         }

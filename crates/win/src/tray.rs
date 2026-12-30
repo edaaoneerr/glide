@@ -178,6 +178,12 @@ unsafe fn register_monitor_notifications(hwnd: HWND) {
     }
 }
 
+const GUID_CONSOLE_DISPLAY_STATE: windows_sys::core::GUID = windows_sys::core::GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
+
+fn guid_eq(a: &windows_sys::core::GUID, b: &windows_sys::core::GUID) -> bool {
+    a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
+}
+
 pub fn run(shared: Arc<Shared>) {
     let _ = SHARED.set(shared.clone());
     unsafe {
@@ -190,6 +196,9 @@ pub fn run(shared: Arc<Shared>) {
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(0, cls.as_ptr(), wide("Glide tray").as_ptr(), WS_OVERLAPPED, 0, 0, 0, 0, null_mut(), null_mut(), hinst, null());
         register_monitor_notifications(hwnd);
+        // Windows' displays going dark by its own timeout: monitors with
+        // automatic input then show the Mac (see hub::park_win_monitors).
+        windows_sys::Win32::System::Power::RegisterPowerSettingNotification(hwnd as _, &GUID_CONSOLE_DISPLAY_STATE, 0);
         TASKBAR_CREATED = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         shared.tray_hwnd.store(hwnd as isize, Ordering::Release);
         add_icon(hwnd);
@@ -440,6 +449,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 match wp as u32 {
                     0x4 => sh.event(Event::Suspending), // PBT_APMSUSPEND
                     0x7 | 0x12 => sh.event(Event::Resumed),
+                    // PBT_POWERSETTINGCHANGE: console display off (0) / on (1) / dimmed (2).
+                    0x8013 if lp != 0 => {
+                        let ps = &*(lp as *const windows_sys::Win32::System::Power::POWERBROADCAST_SETTING);
+                        if guid_eq(&ps.PowerSetting, &GUID_CONSOLE_DISPLAY_STATE) && ps.DataLength >= 4 {
+                            let v = std::ptr::read_unaligned(ps.Data.as_ptr() as *const u32);
+                            sh.event(Event::WinDisplays { on: v != 0 });
+                        }
+                    }
                     _ => {}
                 }
             }

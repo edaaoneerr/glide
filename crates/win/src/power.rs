@@ -27,6 +27,11 @@ static FORWARDED: AtomicU64 = AtomicU64::new(0);
 static MAC_USED: AtomicU64 = AtomicU64::new(0);
 static ASLEEP: AtomicBool = AtomicBool::new(false);
 
+/// Glide itself turned the displays off on both computers.
+pub fn asleep() -> bool {
+    ASLEEP.load(Ordering::Relaxed)
+}
+
 pub fn touch() {
     FORWARDED.store(epoch().elapsed().as_millis() as u64, Ordering::Relaxed);
 }
@@ -106,6 +111,7 @@ fn wake_windows() {
 
 pub fn run(shared: Arc<Shared>) {
     epoch();
+    let mut ask_mac_at: Option<Instant> = None;
     loop {
         std::thread::sleep(Duration::from_secs(2));
         let p = shared.cfg.read().unwrap().power.clone();
@@ -120,13 +126,42 @@ pub fn run(shared: Arc<Shared>) {
         }
         let idle = idle_ms();
         let asleep = ASLEEP.load(Ordering::Relaxed);
+        // In use through Glide (typing/moving on the Mac) or on the Mac
+        // itself: Windows sees no input of its own and would blank its
+        // displays by its own timeout; the monitors then jump to the Mac.
+        // Keep them on while the person is busy elsewhere.
+        if !asleep && idle < secs as u64 * 1000 && windows_idle_ms() > idle + 2000 {
+            use windows_sys::Win32::System::Power::{SetThreadExecutionState, ES_DISPLAY_REQUIRED};
+            unsafe {
+                SetThreadExecutionState(ES_DISPLAY_REQUIRED);
+            }
+        }
+        if let Some(t) = ask_mac_at {
+            // The Mac had 2 s to say it is in use (mac_busy resets the idle
+            // clock).  Still idle: Windows' displays go off too.
+            ask_mac_at = None;
+            if idle >= secs as u64 * 1000 && t.elapsed() >= Duration::from_millis(1500) {
+                info!("power: Mac idle too, Windows displays off");
+                ASLEEP.store(true, Ordering::Relaxed);
+                sleep_windows();
+            } else {
+                info!("power: Mac in use, Windows displays stay on");
+            }
+            continue;
+        }
         if !asleep && idle >= secs as u64 * 1000 {
             info!("power: idle {} s, displays off on both computers", idle / 1000);
+            let sent = shared.send(HostMsg::Power { on: false, idle_secs: secs.min(120) });
+            if p.mode == "custom" && sent {
+                // Ask first: blanking Windows while the Mac is in use made
+                // its monitors jump to the Mac unseen by Glide.
+                ask_mac_at = Some(Instant::now());
+                continue;
+            }
             ASLEEP.store(true, Ordering::Relaxed);
             if p.mode == "custom" {
                 sleep_windows();
             }
-            shared.send(HostMsg::Power { on: false, idle_secs: secs.min(120) });
         } else if asleep && idle < 3000 {
             ASLEEP.store(false, Ordering::Relaxed);
             if crate::hub::mac_needed(&shared) {

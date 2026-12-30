@@ -36,6 +36,8 @@ pub enum Event {
     DisplaysWoke { by: glide_core::layout::Computer },
     Suspending,
     Resumed,
+    /// Windows' own displays turned off (idle timeout) or back on.
+    WinDisplays { on: bool },
     ReloadConfig,
     LocalClipboard(String),
     LocalClipboardRich(glide_core::clip::ClipData),

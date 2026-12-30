@@ -362,3 +362,67 @@ pub fn request_rename(name: &str, result: &std::path::Path) -> bool {
     let r = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), params.as_ptr(), std::ptr::null(), 0) };
     r as isize > 32
 }
+
+// ------------------------------------------------ system default device --
+#[allow(non_snake_case)]
+mod policy {
+use windows::Win32::Media::Audio::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+
+/// IPolicyConfig (undocumented, stable since Windows 7; what the Sound
+/// control panel itself uses): the only way to change Windows' default
+/// playback/recording device.  Only SetDefaultEndpoint is called; the other
+/// methods are listed for the vtable order.
+#[windows::core::interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+pub unsafe trait IPolicyConfig: windows::core::IUnknown {
+    fn GetMixFormat(&self, id: windows::core::PCWSTR, fmt: *mut *mut std::ffi::c_void) -> windows::core::HRESULT;
+    fn GetDeviceFormat(&self, id: windows::core::PCWSTR, def: i32, fmt: *mut *mut std::ffi::c_void) -> windows::core::HRESULT;
+    fn ResetDeviceFormat(&self, id: windows::core::PCWSTR) -> windows::core::HRESULT;
+    fn SetDeviceFormat(&self, id: windows::core::PCWSTR, a: *mut std::ffi::c_void, b: *mut std::ffi::c_void) -> windows::core::HRESULT;
+    fn GetProcessingPeriod(&self, id: windows::core::PCWSTR, def: i32, a: *mut i64, b: *mut i64) -> windows::core::HRESULT;
+    fn SetProcessingPeriod(&self, id: windows::core::PCWSTR, a: *mut i64) -> windows::core::HRESULT;
+    fn GetShareMode(&self, id: windows::core::PCWSTR, mode: *mut std::ffi::c_void) -> windows::core::HRESULT;
+    fn SetShareMode(&self, id: windows::core::PCWSTR, mode: *mut std::ffi::c_void) -> windows::core::HRESULT;
+    fn GetPropertyValue(&self, id: windows::core::PCWSTR, key: *const std::ffi::c_void, pv: *mut std::ffi::c_void) -> windows::core::HRESULT;
+    fn SetPropertyValue(&self, id: windows::core::PCWSTR, key: *const std::ffi::c_void, pv: *const std::ffi::c_void) -> windows::core::HRESULT;
+    fn SetDefaultEndpoint(&self, id: windows::core::PCWSTR, role: ERole) -> windows::core::HRESULT;
+    fn SetEndpointVisibility(&self, id: windows::core::PCWSTR, visible: i32) -> windows::core::HRESULT;
+}
+
+
+const CLSID_POLICY_CONFIG: windows::core::GUID = windows::core::GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+/// Make the device with this friendly name ("Kulaklıklar (KEFINE )", as
+/// the Glide panel lists it) Windows' default for every app and for calls
+/// (all three roles), like choosing it in Windows' Sound settings.
+pub fn set_default_device(name: &str, capture: bool) -> Result<(), String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
+        let list = en.EnumAudioEndpoints(if capture { eCapture } else { eRender }, DEVICE_STATE_ACTIVE).map_err(|e| e.to_string())?;
+        let mut id = None;
+        for i in 0..list.GetCount().map_err(|e| e.to_string())? {
+            let Ok(dev) = list.Item(i) else { continue };
+            let Ok(props) = dev.OpenPropertyStore(STGM_READ) else { continue };
+            let Ok(full) = props.GetValue(&PKEY_Device_FriendlyName) else { continue };
+            if full.to_string() == name {
+                id = dev.GetId().ok();
+                break;
+            }
+        }
+        let id = id.ok_or_else(|| format!("{name:?} not found"))?;
+        let pc: IPolicyConfig = CoCreateInstance(&CLSID_POLICY_CONFIG, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
+        let pid = windows::core::PCWSTR(id.0);
+        let mut r = Ok(());
+        for role in [eConsole, eMultimedia, eCommunications] {
+            if let Err(e) = pc.SetDefaultEndpoint(pid, role).ok() {
+                r = Err(e.to_string());
+            }
+        }
+        CoTaskMemFree(Some(id.0 as _));
+        r
+    }
+}
+}
+pub use policy::set_default_device;
