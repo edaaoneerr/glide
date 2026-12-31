@@ -107,6 +107,8 @@ pub enum Way {
     /// HID tap, as on the unlocked Mac.
     Tap,
 }
+/// Starts with `Hid`, which unlocked macOS 26.7 where `Session` did not.
+/// (The order is what lock-way.txt stores.)
 const WAYS: [Way; 3] = [Way::Session, Way::Hid, Way::Tap];
 
 struct Typing {
@@ -121,7 +123,7 @@ struct Typing {
     declared: Option<Instant>,
 }
 static TYPING: Mutex<Typing> =
-    Mutex::new(Typing { way: 0, proven: false, keys: 0, refused: 0, counted: 0, enter: None, declared: None });
+    Mutex::new(Typing { way: 1, proven: false, keys: 0, refused: 0, counted: 0, enter: None, declared: None });
 
 fn way_file() -> Option<std::path::PathBuf> {
     glide_core::logger::path().and_then(|p| p.parent().map(|d| d.join("lock-way.txt")))
