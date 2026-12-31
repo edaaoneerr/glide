@@ -1,7 +1,6 @@
 //! The Mac's lock screen, and saying goodbye before the Mac goes away.
 //!
-//! Lock screen: Glide keeps running while the screen is locked and its
-//! events reach the password field, but macOS does not count injected
+//! Lock screen: Glide keeps running while the screen is locked, but macOS does not count injected
 //! events as "somebody is here".  `loginwindow` then waits for user activity
 //! and rejects even the right password.  So while the screen is locked and
 //! input arrives, user activity is declared (as `caffeinate -u` does).
@@ -24,6 +23,7 @@ use std::time::{Duration, Instant};
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGSessionCopyCurrentDictionary() -> *const c_void;
+    fn CGEventSourceCounterForEventType(state: i32, ty: u32) -> u32;
 }
 #[link(name = "IOKit", kind = "framework")]
 extern "C" {
@@ -83,6 +83,119 @@ fn declare_activity() {
     }
 }
 
+// ------------------------------------------------------- typing there --
+//
+// Which way of posting a key reaches the password field depends on macOS
+// (secure input is on there), and a key must not be posted twice.  So one
+// way is used per attempt: when Return did not unlock the Mac, the next
+// attempt takes the next way, and the one that unlocked it is remembered.
+// Only counts are logged, never which key.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Way {
+    /// Session tap, no event source.
+    Session,
+    /// Straight to the HID system, like a driver.
+    Hid,
+    /// HID tap, as on the unlocked Mac.
+    Tap,
+}
+const WAYS: [Way; 3] = [Way::Session, Way::Hid, Way::Tap];
+
+struct Typing {
+    way: usize,
+    /// This way unlocked the Mac before: a wrong password does not change it.
+    proven: bool,
+    keys: u32,
+    refused: u32,
+    /// Key-downs macOS had counted in the session when typing began.
+    counted: u32,
+    enter: Option<Instant>,
+    declared: Option<Instant>,
+}
+static TYPING: Mutex<Typing> =
+    Mutex::new(Typing { way: 0, proven: false, keys: 0, refused: 0, counted: 0, enter: None, declared: None });
+
+fn way_file() -> Option<std::path::PathBuf> {
+    glide_core::logger::path().and_then(|p| p.parent().map(|d| d.join("lock-way.txt")))
+}
+
+/// Key-downs macOS delivered to this login session so far.
+fn session_keys() -> u32 {
+    unsafe { CGEventSourceCounterForEventType(0, 10) }
+}
+
+/// How to post the next key while the screen is locked.
+pub fn way(first_press: bool, enter: bool) -> Way {
+    let mut t = TYPING.lock().unwrap();
+    if first_press {
+        if t.keys == 0 {
+            t.counted = session_keys();
+        }
+        t.keys += 1;
+        if enter {
+            t.enter = Some(Instant::now());
+        }
+        if t.declared.map_or(true, |d| d.elapsed() > Duration::from_secs(1)) {
+            t.declared = Some(Instant::now());
+            std::thread::spawn(|| pool(declare_activity));
+        }
+    }
+    WAYS[t.way]
+}
+
+/// The HID system refused a key (it went through the session tap instead).
+pub fn refused() {
+    TYPING.lock().unwrap().refused += 1;
+}
+
+fn typing_changed(t: &mut Typing, what: &str) {
+    if t.keys > 0 {
+        info!(
+            "lock: {what}; {} key presses from Windows by way {:?}, macOS counted {}, refused {}",
+            t.keys,
+            WAYS[t.way],
+            session_keys().wrapping_sub(t.counted),
+            t.refused
+        );
+    }
+    t.keys = 0;
+    t.refused = 0;
+    t.enter = None;
+}
+
+/// Once a second: did the last Return unlock the Mac?
+fn check_typing(was: bool, now: bool) {
+    let mut t = TYPING.lock().unwrap();
+    if now && !was {
+        t.keys = 0;
+        t.refused = 0;
+        t.enter = None;
+        if let Some(i) = way_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| s.trim().parse::<usize>().ok()) {
+            if i < WAYS.len() {
+                t.way = i;
+                t.proven = true;
+            }
+        }
+    } else if was && !now {
+        let typed = t.keys > 1 && t.enter.is_some_and(|e| e.elapsed() < Duration::from_secs(6));
+        typing_changed(&mut t, "unlocked");
+        if typed {
+            t.proven = true;
+            if let Some(f) = way_file() {
+                let _ = std::fs::write(f, t.way.to_string());
+            }
+        }
+    } else if now && t.enter.is_some_and(|e| e.elapsed() >= Duration::from_secs(3)) {
+        let real = t.keys > 1; // Return alone only wakes the password field
+        typing_changed(&mut t, "still locked after Return");
+        if real && !t.proven {
+            t.way = (t.way + 1) % WAYS.len();
+            info!("lock: the next attempt uses way {:?}", WAYS[t.way]);
+        }
+    }
+}
+
 /// Windows' keyboard/mouse just came to this Mac.
 pub fn entered() {
     if locked() {
@@ -103,7 +216,9 @@ fn pool(f: impl FnOnce()) {
 pub fn tick(idle: f64, controlled: bool) {
     pool(|| {
         let now = read_locked();
-        if LOCKED.swap(now, Ordering::Relaxed) != now {
+        let was = LOCKED.swap(now, Ordering::Relaxed);
+        check_typing(was, now);
+        if was != now {
             info!("lock: screen {} (connected to Windows: {})", if now { "locked" } else { "unlocked" }, agent::is_connected());
         }
         if now && controlled && idle < 1.5 {

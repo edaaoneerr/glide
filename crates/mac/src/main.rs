@@ -17,6 +17,8 @@ mod displays;
 #[macro_use]
 mod ffi;
 #[cfg(target_os = "macos")]
+mod hidpost;
+#[cfg(target_os = "macos")]
 mod inject;
 #[cfg(target_os = "macos")]
 mod lock;

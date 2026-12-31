@@ -238,6 +238,46 @@ impl Injector {
         CFRelease(e as _);
     }
 
+    /// Post a key.  On the lock screen the way differs (see lock.rs).
+    unsafe fn post_key(&mut self, code: u16, ty: u32, flags: u64, down: bool, repeat: bool) {
+        use crate::lock::Way;
+        let mut src = self.src;
+        let mut tap = kCGHIDEventTap;
+        let locked = crate::lock::locked();
+        if locked {
+            let modifier = ty == kCGEventFlagsChanged;
+            let way = crate::lock::way(down && !repeat && !modifier, code == 0x24 || code == 0x4C);
+            if way == Way::Hid && crate::hidpost::key(code, ty, flags, repeat) {
+                return;
+            }
+            if way == Way::Hid {
+                crate::lock::refused();
+            }
+            if way != Way::Tap {
+                src = std::ptr::null_mut();
+                tap = kCGSessionEventTap;
+            }
+        }
+        let e = CGEventCreateKeyboardEvent(src, code, down);
+        if e.is_null() {
+            return;
+        }
+        if ty == kCGEventFlagsChanged {
+            CGEventSetType(e, ty);
+        } else {
+            CGEventSetIntegerValueField(e, kCGKeyboardEventAutorepeat, repeat as i64);
+            CGEventSetIntegerValueField(e, kCGKeyboardEventKeyboardType, self.opts.keyboard_type);
+        }
+        CGEventSetFlags(e, flags);
+        if locked {
+            CGEventSetIntegerValueField(e, kCGEventSourceUserData, crate::reverse::MAGIC);
+            CGEventPost(tap, e);
+            CFRelease(e as _);
+        } else {
+            self.post(e);
+        }
+    }
+
     // ------------------------------------------------------------- mouse --
 
     pub fn enter(&mut self, x: f64, y: f64) {
@@ -508,12 +548,8 @@ impl Injector {
         if hid == HID_CAPS {
             if down && !repeat {
                 self.caps = !self.caps;
-                unsafe {
-                    let e = CGEventCreateKeyboardEvent(self.src, code, true);
-                    CGEventSetType(e, kCGEventFlagsChanged);
-                    CGEventSetFlags(e, self.flags());
-                    self.post(e);
-                }
+                let f = self.flags();
+                unsafe { self.post_key(code, kCGEventFlagsChanged, f, true, false) };
             }
             return;
         }
@@ -525,12 +561,8 @@ impl Injector {
             } else if !self.mods.remove(&hid) {
                 return;
             }
-            unsafe {
-                let e = CGEventCreateKeyboardEvent(self.src, code, down);
-                CGEventSetType(e, kCGEventFlagsChanged);
-                CGEventSetFlags(e, self.flags());
-                self.post(e);
-            }
+            let f = self.flags();
+            unsafe { self.post_key(code, kCGEventFlagsChanged, f, down, false) };
             return;
         }
         if down {
@@ -547,13 +579,7 @@ impl Injector {
             0x41 | 0x43 | 0x45 | 0x47 | 0x4B | 0x4C | 0x4E | 0x51..=0x59 | 0x5B | 0x5C => f |= kCGEventFlagMaskNumericPad,
             _ => {}
         }
-        unsafe {
-            let e = CGEventCreateKeyboardEvent(self.src, code, down);
-            CGEventSetFlags(e, f);
-            CGEventSetIntegerValueField(e, kCGKeyboardEventAutorepeat, repeat as i64);
-            CGEventSetIntegerValueField(e, kCGKeyboardEventKeyboardType, self.opts.keyboard_type);
-            self.post(e);
-        }
+        unsafe { self.post_key(code, if down { 10 } else { 11 }, f, down, repeat) };
     }
 
     /// Volume / play keys go through NX system-defined events, like real media keys.
