@@ -100,6 +100,11 @@ struct State {
     rev_speed: f64,
     rev_buttons: u8,
     rev_keys: HashSet<u16>,
+    rev_since: Instant,
+    /// Where the Mac's cursor should be and how far it was pushed past the
+    /// edge toward Windows (only while the Mac is locked, see `way_back`).
+    mac_pos: Option<(f64, f64)>,
+    mac_push: f64,
 }
 
 thread_local! {
@@ -207,6 +212,9 @@ pub fn run(shared: Arc<Shared>) {
                 rev_speed: if cfg.input.mac_input_speed > 0.0 { cfg.input.mac_input_speed } else { 1.0 },
                 rev_buttons: 0,
                 rev_keys: HashSet::new(),
+                rev_since: Instant::now(),
+                mac_pos: None,
+                mac_push: 0.0,
             })
         });
         let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), hinst, 0);
@@ -523,6 +531,8 @@ fn go_remote(s: &mut State, x: f64, y: f64) {
             }
         }
         s.remote = true;
+        s.mac_pos = Some((x, y));
+        s.mac_push = 0.0;
         s.shared.set_control(Computer::Mac);
         s.acc = (0.0, 0.0);
         s.push = 0;
@@ -888,6 +898,13 @@ fn on_mouse(s: &mut State, m: &RAWMOUSE) {
             s.acc.0 += dx as f32 * s.speed;
             s.acc.1 += dy as f32 * s.speed;
             flush_motion(s, false);
+            if crate::hub::MAC_LOCKED.load(Ordering::Relaxed) || crate::lockscreen::is_helper() {
+                if way_back(s, dx as f64 * s.speed as f64, dy as f64 * s.speed as f64) {
+                    return;
+                }
+            } else {
+                s.mac_pos = None; // not followed: the Mac tells its edges
+            }
         }
         let flags = flags & !skip_buttons;
         if flags != 0 {
@@ -915,6 +932,50 @@ fn on_mouse(s: &mut State, m: &RAWMOUSE) {
         return;
     }
     edge_check(s, dx, dy);
+}
+
+/// While the Mac is locked, coming back to Windows must not depend on it:
+/// follow its cursor here and cross as soon as it is pushed past the edge of
+/// a monitor whose neighbour shows Windows.  True = back on Windows.
+fn way_back(s: &mut State, dx: f64, dy: f64) -> bool {
+    let shared = s.shared.clone();
+    let w = shared.world.lock().unwrap();
+    let ds = w.cursor_displays(Computer::Mac);
+    let Some(first) = ds.first() else { return false };
+    let (ox, oy) = s.mac_pos.unwrap_or_else(|| first.rect.center());
+    let cur = ds.iter().find(|d| d.rect.contains(ox, oy)).unwrap_or(first);
+    let (x, y) = (ox + dx, oy + dy);
+    if ds.iter().any(|d| d.rect.contains(x, y)) {
+        s.mac_pos = Some((x, y));
+        s.mac_push = 0.0;
+        return false;
+    }
+    let r = cur.rect;
+    let (cx, cy) = (x.clamp(r.x, r.right() - 1.0), y.clamp(r.y, r.bottom() - 1.0));
+    s.mac_pos = Some((cx, cy));
+    let (px, py) = (x - cx, y - cy);
+    let dir = match (px.abs() >= py.abs(), px < 0.0, py < 0.0) {
+        (true, true, _) => Dir::Left,
+        (true, false, _) => Dir::Right,
+        (false, _, true) => Dir::Up,
+        (false, _, false) => Dir::Down,
+    };
+    match w.route(Computer::Mac, &cur.key, cx, cy, dir) {
+        Route::Switch { to: Computer::Win, x, y, .. } => {
+            s.mac_push += px.abs().max(py.abs());
+            // More than the Mac needs: normally its own answer comes first.
+            if s.mac_push < 60.0 {
+                return false;
+            }
+            drop(w);
+            info!("back to Windows without waiting for the locked Mac ({dir:?})");
+            go_local(s, Some((x as i32, y as i32)));
+            return true;
+        }
+        Route::Warp { x, y } => s.mac_pos = Some((x, y)),
+        _ => {}
+    }
+    false
 }
 
 fn flush_motion(s: &mut State, force: bool) {
@@ -1032,7 +1093,9 @@ fn from_mac(s: &mut State, m: AgentMsg) {
 
 /// The Mac's own mouse pushed an edge: cross to Windows if that edge leads here.
 fn local_edge(s: &mut State, display: &str, x: f64, y: f64, dir: Dir) {
-    if s.reverse {
+    // On its lock screen the Mac moves its own cursor around: that must not
+    // take the mouse and keyboard away from whoever works on Windows.
+    if s.reverse || crate::hub::MAC_LOCKED.load(Ordering::Relaxed) {
         return;
     }
     if !s.shared.cfg.read().unwrap().input.mac_input_to_windows {
@@ -1053,6 +1116,7 @@ fn local_edge(s: &mut State, display: &str, x: f64, y: f64, dir: Dir) {
         unsafe { SetCursorPos(p.0, p.1) };
     }
     s.reverse = true;
+    s.rev_since = Instant::now();
     s.rev_pos = (x, y);
     s.rev_last_inject = Instant::now();
     s.rev_buttons = 0;
@@ -1167,6 +1231,9 @@ fn rev_move(s: &mut State, dx: f64, dy: f64) {
     let key = s.disps[i].key.clone();
     let route = s.shared.world.lock().unwrap().route(Computer::Win, &key, x, y, dir);
     match route {
+        // Putting the Mac's cursor back at its edge shows up as a small move
+        // the other way: right after crossing it must not lead back.
+        Route::Switch { to: Computer::Mac, .. } if s.rev_since.elapsed() < Duration::from_millis(300) => {}
         Route::Switch { to: Computer::Mac, x: mx, y: my, .. } => {
             info!("Mac's own mouse back to the Mac at ({mx},{my})");
             s.shared.stats.edge_switches.fetch_add(1, Ordering::Relaxed);

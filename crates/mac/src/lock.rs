@@ -16,7 +16,7 @@ use glide_core::proto::AgentMsg;
 use glide_core::{info, warn};
 use std::ffi::c_void;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -43,6 +43,8 @@ const WILL_SLEEP: u32 = 0xE000_0280;
 const HAS_POWERED_ON: u32 = 0xE000_0300;
 
 static LOCKED: AtomicBool = AtomicBool::new(false);
+/// 0 / 1 = told Windows, 2 = not on this connection yet.
+static REPORTED: AtomicU8 = AtomicU8::new(2);
 static ACTIVITY: AtomicU32 = AtomicU32::new(0);
 static ROOT_PORT: AtomicU32 = AtomicU32::new(0);
 static WOKE: Mutex<Option<Instant>> = Mutex::new(None);
@@ -50,6 +52,11 @@ static WOKE: Mutex<Option<Instant>> = Mutex::new(None);
 /// Is the lock screen up?  (Refreshed once a second.)
 pub fn locked() -> bool {
     LOCKED.load(Ordering::Relaxed)
+}
+
+/// A new connection: tell Windows again.
+pub fn reset_report() {
+    REPORTED.store(2, Ordering::Relaxed);
 }
 
 /// The Mac woke from real sleep less than a minute ago: reconnect eagerly.
@@ -220,6 +227,11 @@ pub fn tick(idle: f64, controlled: bool) {
         check_typing(was, now);
         if was != now {
             info!("lock: screen {} (connected to Windows: {})", if now { "locked" } else { "unlocked" }, agent::is_connected());
+        }
+        // Windows guards its own mouse and keyboard while this is locked.
+        if REPORTED.load(Ordering::Relaxed) != now as u8 && agent::is_connected() {
+            REPORTED.store(now as u8, Ordering::Relaxed);
+            agent::send(AgentMsg::UiCommand { json: format!(r#"{{"cmd":"mac_locked","on":{now}}}"#) });
         }
         if now && controlled && idle < 1.5 {
             declare_activity();

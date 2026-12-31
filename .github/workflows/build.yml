@@ -46,15 +46,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test -p glide-core -p glide-win
       - run: cargo build --release -p glide-win
-      - name: Same test on 0.1.157 (reported crash)
-        if: github.ref_name == 'claude/project-thread-gce7u8'
-        continue-on-error: true
-        timeout-minutes: 3
-        shell: pwsh
-        run: |
-          mkdir old | Out-Null
-          Invoke-WebRequest https://github.com/edaaoneerr/glide/releases/download/v0.1.157/glide.exe -OutFile old\glide.exe
-          .github/scripts/panel-test.ps1 -Exe "$pwd\old\glide.exe" -ExpectCrash
       - name: The panel opens and Glide stays alive
         timeout-minutes: 4
         shell: pwsh

@@ -64,6 +64,8 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
     let mut woke_at: Option<(Instant, u8, Computer)> = None;
     // Windows' displays went dark by themselves (checked after a moment).
     let mut win_dark_at: Option<Instant> = None;
+    // ... and came back by hand: their monitors return to Windows.
+    let mut win_back_at: Option<(Instant, Vec<String>)> = None;
 
     refresh_win_displays(&shared);
     crate::reach::start(&shared);
@@ -112,6 +114,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 // Inputs may have changed while the Mac was away.
                 mac_gone_at = None;
                 MAC_DARK.store(false, Ordering::Relaxed);
+                MAC_LOCKED.store(false, Ordering::Relaxed);
                 crate::power::send_keep_awake(&shared);
                 crate::power::learn_mac_hw(&shared, &peer);
             }
@@ -178,10 +181,17 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
             }
             Some(Event::WinDisplays { on }) => {
                 if on {
-                    if win_dark_at.take().is_none() && !WIN_PARKED.lock().unwrap().is_empty() {
-                        info!("Windows displays on again: {:?} stay on the Mac (switch them with the hotkey/panel)", WIN_PARKED.lock().unwrap());
+                    let parked = std::mem::take(&mut *WIN_PARKED.lock().unwrap());
+                    if win_dark_at.take().is_none() && !parked.is_empty() {
+                        if shared.control() == Computer::Win && crate::power::windows_idle_ms() < 5_000 {
+                            // Somebody woke Windows with its own mouse or
+                            // keyboard: it needs its monitors to be usable.
+                            info!("Windows displays on again by hand: {parked:?} back to Windows");
+                            win_back_at = Some((Instant::now(), parked));
+                        } else {
+                            info!("Windows displays on again: {parked:?} stay on the Mac (switch them with the hotkey/panel)");
+                        }
                     }
-                    WIN_PARKED.lock().unwrap().clear();
                 } else {
                     info!("Windows displays off");
                     win_dark_at = Some(Instant::now());
@@ -247,6 +257,29 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 let sh = shared.clone();
                 let gen = SWITCH_GEN.load(Ordering::Relaxed);
                 std::thread::spawn(move || reconcile_after_wake(&sh, by, gen));
+            }
+        }
+        if win_back_at.as_ref().is_some_and(|(t, _)| t.elapsed() >= Duration::from_secs(2)) {
+            let (_, names) = win_back_at.take().unwrap();
+            use glide_core::layout::{ControlSpec, SourceOp};
+            let sources: Vec<_> = {
+                let w = shared.world.lock().unwrap();
+                names
+                    .iter()
+                    .filter_map(|n| w.monitor_index(n))
+                    .filter(|&i| w.sources[i] == Some(Computer::Mac))
+                    .map(|i| (i, SourceOp::Set(Computer::Win)))
+                    .collect()
+            };
+            if !sources.is_empty() {
+                execute(&shared, &Action {
+                    label: "Windows woke".into(),
+                    sources,
+                    control: ControlSpec::Win,
+                    audio_output: SourceOp::Keep,
+                    audio_mic: SourceOp::Keep,
+                });
+                note_own_switch();
             }
         }
         if let Some(t) = win_dark_at {
@@ -410,6 +443,7 @@ fn on_agent(shared: &Arc<Shared>, m: AgentMsg, ping_sent: &mut Option<(u32, Inst
                 Route::Warp { x, y } => {
                     shared.send(HostMsg::Warp { x, y });
                 }
+                _ if MAC_LOCKED.load(Ordering::Relaxed) => info!("Mac edge {dir:?} at ({x},{y}) on {display} -> {r:?}"),
                 _ => {}
             }
         }
@@ -892,6 +926,8 @@ fn switch_monitors(shared: &Arc<Shared>, changed: Vec<(usize, Computer)>) {
 // (`mac_displays`): dark -> its monitors count as Windows ("parked", so the
 // cursor can enter them); light again -> parked monitors go back to the Mac.
 
+/// The Mac is on its lock screen.
+pub static MAC_LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static MAC_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Monitors (by name) to give back to the Mac when its displays light up.
 static PARKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -1175,7 +1211,22 @@ fn uses_standard_ddc(shared: &Arc<Shared>, mi: usize, to: Computer) -> bool {
     let Some(mon) = shared.world.lock().unwrap().monitors.get(mi).cloned() else { return false };
     let cfg = shared.cfg.read().unwrap();
     let Some(mc) = cfg.monitors.iter().find(|m| m.name == mon.name) else { return false };
-    mc.switches.iter().any(|s| Computer::parse(&s.to) == Some(to) && s.method == "ddc")
+    first_is_ddc(mc, to)
+}
+
+/// Is standard DDC the way this monitor is switched (and not a fallback)?
+/// One that needs the maker's own command (LG) does not tell its input: read
+/// over standard DDC it says "Windows" whatever it shows, and believing that
+/// put the wrong computer in the panel.
+fn first_is_ddc(mc: &glide_core::config::MonitorCfg, to: Computer) -> bool {
+    mc.switches
+        .iter()
+        .find(|s| Computer::parse(&s.to) == Some(to) && s.method != "command")
+        .is_some_and(|s| s.method == "ddc")
+}
+
+fn tells_its_input(mc: &glide_core::config::MonitorCfg) -> bool {
+    first_is_ddc(mc, Computer::Win) && first_is_ddc(mc, Computer::Mac)
 }
 
 /// Switch one monitor using only native DDC/NVAPI methods when configured
@@ -1425,7 +1476,7 @@ fn reconcile_after_wake(shared: &Arc<Shared>, woke_by: Computer, gen: u32) {
 fn read_actual_source(shared: &Arc<Shared>, mi: usize) -> Option<Computer> {
     let cfg = shared.cfg.read().unwrap().clone();
     let mc = cfg.monitors.get(mi)?;
-    if mc.fixed.is_some() {
+    if mc.fixed.is_some() || !tells_its_input(mc) {
         return None;
     }
     let active_on_win = shared
@@ -1506,7 +1557,7 @@ pub fn detect_sources_ext(shared: &Arc<Shared>, verbose: bool, mac_long_gone: bo
     };
     let mut updates: Vec<(String, Computer)> = Vec::new();
     for (mi, mc) in cfg.monitors.iter().enumerate() {
-        if mc.fixed.is_some() {
+        if mc.fixed.is_some() || (!tells_its_input(mc) && !mac_long_gone) {
             continue;
         }
         // Only query monitors that are currently active on Windows (not cached
@@ -1751,7 +1802,7 @@ pub fn push_mac_state(shared: &Arc<Shared>) {
 pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
     use glide_core::layout::{ControlSpec, SourceOp};
     let cmd = v["cmd"].as_str().unwrap_or("");
-    if crate::lockscreen::is_helper() && !matches!(cmd, "source" | "control" | "run" | "mac_active" | "mac_busy" | "mac_displays" | "mac_bye") {
+    if crate::lockscreen::is_helper() && !matches!(cmd, "source" | "control" | "run" | "mac_active" | "mac_busy" | "mac_displays" | "mac_locked" | "mac_bye") {
         return; // settings are changed only in the signed-in session
     }
     let to_op = |s: &str| match s {
@@ -2012,6 +2063,23 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
                 let asked = crate::reach::lit(shared);
                 PARKED.lock().unwrap().retain(|n| !asked.contains(n));
                 unpark_mac_monitors(shared);
+            }
+        }
+        "mac_locked" => {
+            let on = v["on"].as_bool().unwrap_or(false);
+            MAC_LOCKED.store(on, Ordering::Relaxed);
+            info!("Mac screen {}", if on { "locked" } else { "unlocked" });
+            // Locked by itself while Windows' mouse and keyboard were left
+            // there: bring them home if a monitor shows Windows.  (Whoever
+            // locked it from here just now is still using it.)
+            let idle = crate::power::forwarded_idle_ms();
+            let win_shown = {
+                let w = shared.world.lock().unwrap();
+                (0..w.monitors.len()).any(|i| w.mon_visible_on(Computer::Win, i))
+            };
+            if on && shared.control() == Computer::Mac && win_shown && idle > 10_000 {
+                info!("Mac locked, unused for {} s: control -> Windows", idle / 1000);
+                shared.input(InputCmd::GoLocal { point: None });
             }
         }
         "mac_bye" => crate::reach::bye(shared, v["why"].as_str().unwrap_or("")),

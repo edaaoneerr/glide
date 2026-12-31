@@ -54,13 +54,18 @@ pub fn mac_busy() {
     ASLEEP.store(false, Ordering::Relaxed);
 }
 
-fn windows_idle_ms() -> u64 {
+pub fn windows_idle_ms() -> u64 {
     let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
     let tick = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
     if unsafe { GetLastInputInfo(&mut li) } == 0 {
         return 0;
     }
     tick.wrapping_sub(li.dwTime) as u64
+}
+
+/// Since Windows' mouse/keyboard was last used on the Mac.
+pub fn forwarded_idle_ms() -> u64 {
+    (epoch().elapsed().as_millis() as u64).saturating_sub(FORWARDED.load(Ordering::Relaxed))
 }
 
 fn idle_ms() -> u64 {

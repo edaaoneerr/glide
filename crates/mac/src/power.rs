@@ -32,6 +32,7 @@ static REPORTED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(
 /// A new connection: report the displays' state again.
 pub fn reset_report() {
     REPORTED.store(2, Ordering::Relaxed);
+    crate::lock::reset_report();
 }
 
 /// Tell Windows when the Mac's displays go dark or light up again (its
