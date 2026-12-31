@@ -260,11 +260,13 @@ unsafe extern "C" fn power_cb(_: *mut c_void, _: u32, ty: u32, arg: *mut c_void)
         WILL_SLEEP => {
             info!("power: the Mac goes to sleep");
             bye("sleep");
+            crate::power::rest();
             IOAllowPowerChange(ROOT_PORT.load(Ordering::Relaxed), arg as isize);
         }
         HAS_POWERED_ON => {
             info!("power: the Mac woke up (screen locked: {})", read_locked());
             *WOKE.lock().unwrap() = Some(Instant::now());
+            crate::power::rested();
         }
         _ => {}
     }

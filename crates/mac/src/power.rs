@@ -45,6 +45,11 @@ pub fn watch_displays() {
             std::thread::sleep(Duration::from_secs(1));
             crate::lock::tick(idle_secs(), agent::control_here());
             let asleep = displays_asleep() as u8;
+            // In case the wake-up message never came.
+            let slept = *RESTING.lock().unwrap();
+            if asleep == 0 && slept.is_some_and(|t| t.elapsed() > Duration::from_secs(5)) {
+                rested();
+            }
             if REPORTED.load(Ordering::Relaxed) != asleep && agent::is_connected() {
                 REPORTED.store(asleep, Ordering::Relaxed);
                 info!("power: displays {}", if asleep == 1 { "asleep" } else { "awake" });
@@ -111,6 +116,9 @@ static CAFFEINATE: std::sync::Mutex<Option<(std::process::Child, bool)>> = std::
 /// switched to it.  Sleep from the Apple menu still works.
 pub fn keep_awake(connected: bool) {
     let mut c = CAFFEINATE.lock().unwrap();
+    if RESTING.lock().unwrap().is_some() {
+        return;
+    }
     if let Some((ch, kind)) = c.as_mut() {
         if *kind == connected && matches!(ch.try_wait(), Ok(None)) {
             return;
@@ -126,6 +134,24 @@ pub fn keep_awake(connected: bool) {
             *c = Some((ch, connected));
         }
         Err(e) => glide_core::warn!("power: caffeinate failed: {e}"),
+    }
+}
+
+/// Set while the Mac goes to sleep or sleeps.  `caffeinate -s` would keep a
+/// plugged-in Mac half awake although somebody just chose Sleep.
+static RESTING: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// The Mac is going to sleep: Glide does not stand in the way.
+pub fn rest() {
+    let mut c = CAFFEINATE.lock().unwrap();
+    *RESTING.lock().unwrap() = Some(std::time::Instant::now());
+    drop_assertion(&mut c);
+}
+
+/// Awake again.
+pub fn rested() {
+    if RESTING.lock().unwrap().take().is_some() {
+        keep_awake(agent::is_connected());
     }
 }
 
