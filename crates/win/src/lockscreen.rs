@@ -46,6 +46,10 @@ use windows_sys::Win32::System::Threading::*;
 /// Bumped when the pipe messages change: an older installed service is then
 /// not used until it is installed again.
 const PROTO: u32 = 1;
+/// Bumped when the lock screen itself behaves better: the installed copy does
+/// not update with Glide, so the panel then offers to update it.
+/// 2: every monitor shows the Mac -> control goes there without signing in.
+const REV: u32 = 2;
 const SERVICE: &str = "GlideLockScreen";
 const RULE: &str = "Glide (lock screen)";
 
@@ -765,13 +769,17 @@ fn open_service(access: u32, manager: u32) -> Option<(Sc, Sc)> {
     }
 }
 
-/// "off", "on", or "old" (installed by a Glide with other pipe messages).
+/// "off", "on", or "old" (installed by a Glide with other pipe messages, or
+/// before the lock screen last changed).
 pub fn state() -> &'static str {
     if open_service(SERVICE_QUERY_STATUS, SC_MANAGER_CONNECT).is_none() {
         return "off";
     }
-    let v = install_dir().and_then(|d| std::fs::read_to_string(d.join("proto.txt")).ok());
-    if v.and_then(|v| v.trim().parse::<u32>().ok()) == Some(PROTO) {
+    let num = |f: &str| {
+        let s = install_dir().and_then(|d| std::fs::read_to_string(d.join(f)).ok())?;
+        s.trim().parse::<u32>().ok()
+    };
+    if num("proto.txt") == Some(PROTO) && num("rev.txt").is_some_and(|r| r >= REV) {
         "on"
     } else {
         "old"
@@ -873,6 +881,7 @@ fn install(user: &Path) -> Result<(), String> {
         let d = SERVICE_DESCRIPTIONW { lpDescription: text.as_ptr() as *mut u16 };
         ChangeServiceConfig2W(s.0, SERVICE_CONFIG_DESCRIPTION, &d as *const _ as _);
         std::fs::write(dir.join("proto.txt"), PROTO.to_string()).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join("rev.txt"), REV.to_string()).map_err(|e| e.to_string())?;
         if StartServiceW(s.0, 0, null()) == 0 {
             return Err(last_error("StartService"));
         }
@@ -891,7 +900,7 @@ fn uninstall() -> Result<(), String> {
             }
             std::thread::sleep(Duration::from_millis(200));
         }
-        for f in ["proto.txt", "state.toml", "mac-hw.txt", "log.txt", "log.1.txt", "cursor-hidden", "install-error.txt", "service-error.txt"] {
+        for f in ["proto.txt", "rev.txt", "state.toml", "mac-hw.txt", "log.txt", "log.1.txt", "cursor-hidden", "install-error.txt", "service-error.txt"] {
             let _ = std::fs::remove_file(d.join(f));
         }
         let _ = std::fs::remove_dir(d); // only if nothing else is in it
