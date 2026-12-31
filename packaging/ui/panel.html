@@ -429,6 +429,12 @@ html:not(.embedded) .sheet { border-radius: 14px; }
           <div class="grow"><span data-t="pin"></span><small data-t="pin_sub"></small></div>
           <button class="tg" id="pintg"></button>
         </div>
+        <div class="row" id="lockrow" hidden>
+          <div class="ico" style="background:#ff9f0a"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div>
+          <div class="grow"><span data-t="lockscr"></span><small id="locksub"></small></div>
+          <button class="btn small" id="lockupd" data-t="lockscr_update" hidden></button>
+          <button class="tg" id="locktg"></button>
+        </div>
         <div class="row" id="macinrow">
           <div class="ico" style="background:#0a84ff"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 7v4"/></svg></div>
           <div class="grow"><span data-t="macin"></span><small data-t="macin_sub"></small></div>
@@ -574,6 +580,8 @@ const STR = {
     main: "main", unknown: "?",
     l_show: "{m} monitor → {c}", l_toggle: "{m} monitor → the other computer (Windows ⇄ Mac)", l_kbm: "Keyboard and mouse go to {c}",
     l_dyn: "Keyboard and mouse follow the monitor under the cursor", l_audio: "Headset sound: {c}", l_audio_t: "Headset sound switches",
+    lockscr: "Work on the Windows lock screen", lockscr_sub: "Keyboard and mouse reach the Mac without signing in. Windows asks for permission once", lockscr_old: "Needs an update to work with this version", lockscr_update: "Update",
+    gone_sleep: "The Mac is asleep", gone_off: "The Mac is off", gone_quit: "Glide is closed on the Mac", gone_lost: "The Mac dropped out suddenly",
     pin: "Always show on the taskbar", pin_sub: "The Glide icon stays next to the clock instead of under the ^ arrow",
     macin: "Mac's own mouse and keyboard cross to Windows", macin_sub: "Push the Mac's trackpad, mouse or keyboard cursor past the edge toward a monitor that shows Windows and they drive Windows. Touching the Windows mouse or coming back ends it.",
     power: "Turn monitors off together", power_sub: "When you are away, both computers turn their displays off, so a monitor wired to both really goes dark (good for OLED). Any input wakes both.",
@@ -640,6 +648,8 @@ const STR = {
     main: "ana", unknown: "?",
     l_show: "{m} monitörü → {c}", l_toggle: "{m} monitörü → öbür bilgisayara geçer (Windows ⇄ Mac)", l_kbm: "Klavye ve fare → {c}",
     l_dyn: "Klavye ve fare, imlecin olduğu monitörü takip eder", l_audio: "Kulaklık sesi: {c}", l_audio_t: "Kulaklık sesi değişir",
+    lockscr: "Windows kilit ekranında da çalış", lockscr_sub: "Oturum açmadan klavye ve mouse Mac'te kullanılır. Windows bir kez izin ister", lockscr_old: "Bu sürümle çalışması için güncellenmesi gerekiyor", lockscr_update: "Güncelle",
+    gone_sleep: "Mac uyuyor", gone_off: "Mac kapalı", gone_quit: "Mac'te Glide kapalı", gone_lost: "Mac'le bağlantı aniden koptu",
     pin: "Görev çubuğunda hep göster", pin_sub: "Glide simgesi ^ okunun altına gizlenmez, saatin yanında durur",
     macin: "Mac'in kendi faresi ve klavyesi Windows'a geçsin", macin_sub: "Mac'in trackpad'i, faresi ya da klavyesi, imleci Windows'u gösteren monitöre doğru kenardan itince Windows'u kullanır. Windows faresine dokununca ya da geri dönünce biter.",
     power: "Monitörleri birlikte kapat", power_sub: "Uzaktayken iki bilgisayar da ekranlarını kapatır; iki bilgisayara bağlı monitör de gerçekten kararır (OLED için iyi). Herhangi bir girdi ikisini de uyandırır.",
@@ -733,7 +743,7 @@ function render() {
   const mons = S.monitors || [];
   $("sub").textContent = S.connected
     ? (S.peer || "Mac") + (S.rtt_ms != null ? ` · ${S.rtt_ms.toFixed(1)} ms` : "")
-    : (here === "mac" ? t("searching_windows") : t("waiting_mac"));
+    : (here === "mac" ? t("searching_windows") : (S.mac_gone && S.mac_gone !== "unknown" ? t("gone_" + S.mac_gone) : t("waiting_mac")));
   $("pill").classList.toggle("off", !S.connected);
   $("pilltext").textContent = S.connected ? t("connected") : t("not_connected");
   $("ver").textContent = "Glide v" + (S.version || "");
@@ -1107,6 +1117,12 @@ function renderSettings(here) {
   seg($("themeseg"), P.theme || "", true, (v) => { S.prefs = Object.assign({}, P, { theme: v }); send({ cmd: "ui_pref", theme: v }); render(); });
   $("autotg").classList.toggle("on", !!S.autostart);
   $("autotg").onclick = () => send({ cmd: "autostart" });
+  $("lockrow").hidden = here !== "win" || !S.lockscreen;
+  $("locktg").classList.toggle("on", S.lockscreen === "on" || S.lockscreen === "old");
+  $("locktg").onclick = () => send({ cmd: "lockscreen", on: S.lockscreen === "off" });
+  $("lockupd").hidden = S.lockscreen !== "old";
+  $("lockupd").onclick = () => send({ cmd: "lockscreen", on: true });
+  $("locksub").textContent = t(S.lockscreen === "old" ? "lockscr_old" : "lockscr_sub");
   $("pinrow").hidden = here !== "win" || S.tray_pinned == null;
   $("pintg").classList.toggle("on", !!S.tray_pinned);
   $("pintg").onclick = () => { S.tray_pinned = !S.tray_pinned; send({ cmd: "tray_pin", on: S.tray_pinned }); render(); };

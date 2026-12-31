@@ -53,9 +53,12 @@ fn fetch() -> Result<Vec<Release>, String> {
     releases::parse(&out.stdout, releases::MAC_ASSETS)
 }
 
-pub fn check() {
+/// False if GitHub could not be asked.
+pub fn check() -> bool {
     let beta = glide_core::prefs::load(&agent::get().dir).beta;
-    match fetch() {
+    let got = fetch();
+    let ok = got.is_ok();
+    match got {
         Ok(list) => {
             let a = releases::pick(&list, glide_core::VERSION, beta).cloned();
             if let Some(r) = &a {
@@ -68,6 +71,7 @@ pub fn check() {
         Err(e) => info!("update check: {e}"),
     }
     refresh();
+    ok
 }
 
 pub fn check_async() {
@@ -79,13 +83,28 @@ pub fn set_beta(beta: bool) {
     check_async();
 }
 
-/// Background checker: shortly after start, then every 6 hours.
+/// Look once after start (the network may need a moment after signing in).
 pub fn run() {
-    std::thread::sleep(Duration::from_secs(30));
-    loop {
-        check();
-        std::thread::sleep(Duration::from_secs(6 * 3600));
+    std::thread::sleep(Duration::from_secs(5));
+    for wait in [15, 60, 0] {
+        if check() || wait == 0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(wait));
     }
+}
+
+/// The panel was opened: look again (once a minute at most, never on a timer).
+pub fn panel_opened() {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    {
+        let mut l = LAST.lock().unwrap();
+        if l.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+            return;
+        }
+        *l = Some(std::time::Instant::now());
+    }
+    check_async();
 }
 
 fn q(p: &std::path::Path) -> String {

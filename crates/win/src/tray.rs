@@ -246,6 +246,11 @@ unsafe fn fill(n: &mut NOTIFYICONDATAW) {
     copy_w(&mut n.szTip, &status_line(sh));
 }
 
+/// A short Windows notification (the panel is closed when a hotkey is used).
+pub fn notify(sh: &Shared, text: String) {
+    post_boxed(sh.tray_hwnd.load(Ordering::Acquire), WM_TRAY_NOTE, text);
+}
+
 pub fn status_line(sh: &Shared) -> String {
     let w = sh.world.lock().unwrap();
     let mons: Vec<String> = w
@@ -395,6 +400,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             } else if ev == WM_RBUTTONUP {
                 menu(hwnd);
             }
+            0
+        }
+        WM_TRAY_NOTE => {
+            let text = *Box::from_raw(lp as *mut String);
+            let mut n = nid(hwnd);
+            n.uFlags = NIF_INFO;
+            n.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+            copy_w(&mut n.szInfoTitle, "Glide");
+            copy_w(&mut n.szInfo, &text);
+            Shell_NotifyIconW(NIM_MODIFY, &n);
             0
         }
         WM_TRAY_REFRESH => {

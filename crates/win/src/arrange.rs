@@ -24,6 +24,54 @@ static BUSY: Mutex<()> = Mutex::new(());
 const PRIMARY_ENABLED: bool = true;
 
 pub fn after_switch(shared: &Arc<Shared>) {
+    arrange(shared, Duration::from_millis(300), false);
+}
+
+/// Glide started or Windows woke up: also ask the monitors whether they are
+/// on.  A monitor switched off with its button can stay in Windows' layout,
+/// and the main display with it.  (Only then: right after an input switch a
+/// monitor does not answer and would look off.)
+pub fn after_start(shared: &Arc<Shared>, delay: Duration) {
+    arrange(shared, delay, true);
+}
+
+/// Keys of the Windows displays whose monitor is off.  Only monitors
+/// that answer standard DDC while on can tell.
+fn switched_off(sh: &Shared) -> Vec<String> {
+    let vis: Vec<String> = displays(sh).into_iter().filter(|d| d.3).map(|d| d.0).collect();
+    if vis.len() < 2 {
+        return Vec::new(); // nothing to choose from
+    }
+    let cfg = sh.cfg.read().unwrap().clone();
+    let cache = sh.win_displays.lock().unwrap().clone();
+    let mut off = Vec::new();
+    for d in cache.iter().filter(|d| vis.contains(&d.os.key)) {
+        let speaks_ddc = cfg
+            .monitors
+            .iter()
+            .find(|m| glide_core::edid::key_matches(&m.id, &d.os.key))
+            .is_some_and(|m| m.switches.iter().any(|s| s.method == "ddc"));
+        if d.os.builtin || !speaks_ddc {
+            continue;
+        }
+        // 1 = on, 2..5 = standby, off.
+        let mut state = crate::ddc::ddc_get(d, 0xD6);
+        if state.is_none() {
+            std::thread::sleep(Duration::from_millis(1500));
+            state = crate::ddc::ddc_get(d, 0xD6).or_else(|| crate::ddc::ddc_get(d, 0x60).map(|_| 1));
+        }
+        info!("monitor {}: power state {state:?}", d.os.key);
+        if state.map_or(true, |s| (2..=5).contains(&(s & 0xFF))) {
+            off.push(d.os.key.clone());
+        }
+    }
+    if off.len() == vis.len() {
+        off.clear();
+    }
+    off
+}
+
+fn arrange(shared: &Arc<Shared>, delay: Duration, ask_power: bool) {
     if crate::lockscreen::is_helper() {
         return;
     }
@@ -31,13 +79,14 @@ pub fn after_switch(shared: &Arc<Shared>) {
     std::thread::spawn(move || {
         let _g = BUSY.lock().unwrap();
         // Let the monitors settle (the switch itself is ~60 ms).
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(delay);
         let cfg = sh.cfg.read().unwrap().clone();
         // (The first version used ChangeDisplaySettingsEx per display and could
         // leave the layout half-applied; this one is a single SetDisplayConfig.)
         if cfg.windows.primary_follows && PRIMARY_ENABLED {
             let want = cfg.primary_id();
-            if set_primary(&sh, &want) {
+            let off = if ask_power { switched_off(&sh) } else { Vec::new() };
+            if set_primary(&sh, &want, &off) {
                 crate::hub::note_own_switch();
                 // Wait for Windows to apply the new layout, then re-read it.
                 std::thread::sleep(Duration::from_millis(700));
@@ -64,9 +113,9 @@ fn displays(sh: &Shared) -> Vec<(String, String, Rect, bool)> {
 }
 
 /// Make the right visible display primary.  Returns true if it changed.
-fn set_primary(sh: &Shared, want: &str) -> bool {
+fn set_primary(sh: &Shared, want: &str, off: &[String]) -> bool {
     let ds = displays(sh);
-    let vis: Vec<_> = ds.iter().filter(|d| d.3).collect();
+    let vis: Vec<_> = ds.iter().filter(|d| d.3 && !off.contains(&d.0)).collect();
     if vis.is_empty() {
         return false; // everything shows the Mac: leave Windows alone
     }

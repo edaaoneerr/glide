@@ -162,6 +162,7 @@ unsafe fn place(hwnd: HWND) {
 }
 
 fn open(shared: &Arc<Shared>) {
+    crate::update::panel_opened(shared);
     SHARED.with(|s| *s.borrow_mut() = Some(shared.clone()));
     unsafe {
         let hwnd = ensure_window();

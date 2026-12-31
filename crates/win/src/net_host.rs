@@ -35,16 +35,25 @@ pub fn run(shared: Arc<Shared>) {
             return;
         }
     };
+    let mut tries = 0;
     let listener = loop {
         match TcpListener::bind(&addr) {
             Ok(l) => break l,
             Err(e) => {
-                warn!("listen {addr}: {e}; retrying");
-                shared.set_error(Some(format!("{addr} dinlenemiyor: {e}")));
-                std::thread::sleep(Duration::from_secs(3));
+                // Right after signing in the lock-screen helper may still
+                // hold the port for a moment: that is not an error.
+                tries += 1;
+                if tries == 10 {
+                    warn!("listen {addr}: {e}; retrying");
+                    shared.set_error(Some(format!("{addr} dinlenemiyor: {e}")));
+                }
+                std::thread::sleep(Duration::from_millis(if tries < 20 { 300 } else { 3000 }));
             }
         }
     };
+    if tries >= 10 {
+        shared.set_error(None);
+    }
     info!("listening on {addr}");
     for s in listener.incoming() {
         if shared.quitting.load(Ordering::Relaxed) {

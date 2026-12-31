@@ -45,6 +45,8 @@ mod panel;
 #[cfg(windows)]
 mod power;
 #[cfg(windows)]
+mod reach;
+#[cfg(windows)]
 mod shared;
 #[cfg(windows)]
 mod tray;

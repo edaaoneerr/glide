@@ -262,6 +262,7 @@ pub unsafe fn toggle(status_item: Id) {
     // CGEventPost injects Windows' mouse stalls/freezes synthetic input on macOS.
     msg!((); p, "makeKeyAndOrderFront:", null_mut::<c_void>() => Id);
     agent::send(AgentMsg::UiCommand { json: r#"{"cmd":"ready"}"#.into() });
+    crate::update::panel_opened();
     render();
 }
 

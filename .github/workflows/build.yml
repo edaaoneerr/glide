@@ -43,6 +43,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test -p glide-core -p glide-win
       - run: cargo build --release -p glide-win
+      - name: Lock-screen helper on a locked session
+        if: github.ref_name == 'claude/project-thread-gce7u8'
+        continue-on-error: true
+        timeout-minutes: 4
+        shell: pwsh
+        run: .github/scripts/lock-test.ps1 -Exe "$pwd\target\release\glide.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: glide-windows

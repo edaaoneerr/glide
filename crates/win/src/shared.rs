@@ -97,6 +97,7 @@ pub struct Shared {
 
 pub const WM_INPUT_CMD: u32 = 0x8000 + 1; // WM_APP + 1
 pub const WM_TRAY_REFRESH: u32 = 0x8000 + 2;
+pub const WM_TRAY_NOTE: u32 = 0x8000 + 40;
 
 impl Shared {
     pub fn new(cfg: Config, bindings: Vec<Binding>, world: World, cfg_path: PathBuf, dir: PathBuf, hub: Sender<Event>) -> Shared {

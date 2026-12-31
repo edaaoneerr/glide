@@ -118,9 +118,12 @@ fn fetch() -> Result<Vec<Release>, String> {
     glide_core::releases::parse(&body, glide_core::releases::WIN_ASSETS)
 }
 
-pub fn check(shared: &Arc<Shared>) {
+/// False if GitHub could not be asked.
+pub fn check(shared: &Arc<Shared>) -> bool {
     let beta = glide_core::prefs::load(&shared.dir).beta;
-    match fetch() {
+    let got = fetch();
+    let ok = got.is_ok();
+    match got {
         Ok(list) => {
             let a = glide_core::releases::pick(&list, glide_core::VERSION, beta).cloned();
             let mut s = STATUS.lock().unwrap();
@@ -135,6 +138,7 @@ pub fn check(shared: &Arc<Shared>) {
         Err(e) => info!("update check: {e}"),
     }
     shared.tray_refresh();
+    ok
 }
 
 /// Switch the channel (panel) and look again.
@@ -144,13 +148,31 @@ pub fn set_beta(shared: &Arc<Shared>, beta: bool) {
     std::thread::spawn(move || check(&sh));
 }
 
-/// Background checker: shortly after start, then every 6 hours.
+/// Look once after start (the network may need a moment after signing in).
 pub fn run(shared: Arc<Shared>) {
-    std::thread::sleep(Duration::from_secs(20));
-    loop {
-        check(&shared);
-        std::thread::sleep(Duration::from_secs(6 * 3600));
+    std::thread::sleep(Duration::from_secs(5));
+    for wait in [15, 60, 0] {
+        if check(&shared) || wait == 0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(wait));
     }
+}
+
+/// The panel was opened (here or on the Mac): look again.  Never on a timer.
+pub fn panel_opened(shared: &Arc<Shared>) {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    {
+        let mut l = LAST.lock().unwrap();
+        // Opening it again and again asks GitHub once a minute at most
+        // (GitHub allows 60 questions an hour).
+        if l.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+            return;
+        }
+        *l = Some(std::time::Instant::now());
+    }
+    let sh = shared.clone();
+    std::thread::spawn(move || check(&sh));
 }
 
 /// Download, swap the exe and restart.  `version`: a specific release

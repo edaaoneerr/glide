@@ -46,7 +46,12 @@ static BUSY: Mutex<()> = Mutex::new(());
 /// The display that should be main: the configured primary if the Mac can
 /// see it, else the first visible one.  `visible` empty = no restriction.
 pub fn desired_primary(cfg_primary: &str, visible: &[String], ds: &[OsDisplay]) -> String {
-    let vis: Vec<&OsDisplay> = ds.iter().filter(|d| visible.iter().any(|k| k == &d.key)).collect();
+    let mut vis: Vec<&OsDisplay> = ds.iter().filter(|d| visible.iter().any(|k| k == &d.key)).collect();
+    if vis.is_empty() && !cfg_primary.trim().is_empty() {
+        // No word from Windows (off, asleep, not connected yet): the one
+        // external monitor that is attached is the main display.
+        vis = ds.iter().filter(|d| !d.builtin || key_matches(cfg_primary, &d.key)).collect();
+    }
     if vis.is_empty() || vis.iter().any(|d| key_matches(cfg_primary, &d.key)) {
         return cfg_primary.to_string();
     }

@@ -279,6 +279,14 @@ pub fn run() {
             a.inj.lock().unwrap().visible.clear();
             update_confine();
             info!("Windows gone: all displays usable on the Mac");
+            // Gone for good, not a hiccup: the main display goes back to
+            // the configured (or the only) monitor.
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_secs(10));
+                if !is_connected() {
+                    refresh_displays(false);
+                }
+            });
         }
         *a.out.lock().unwrap() = None;
         if let Some(s) = a.stream.lock().unwrap().take() {

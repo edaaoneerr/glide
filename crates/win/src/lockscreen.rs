@@ -519,9 +519,11 @@ fn run_alone(user: &Path, dir: PathBuf, stopped: &dyn Fn(u32) -> bool) -> Result
     crate::load_state(&newest_state(user), &mut world);
     let (tx, rx) = mpsc::channel();
     let sh = Arc::new(Shared::new(cfg, bindings, world, dir.join("config.toml"), dir.clone(), tx));
-    if let Ok(b) = std::fs::read(user.join("mac-hw.txt")) {
-        if b.len() < 128 {
-            let _ = std::fs::write(dir.join("mac-hw.txt"), b);
+    for f in ["mac-hw.txt", "mac-last.txt"] {
+        if let Ok(b) = std::fs::read(user.join(f)) {
+            if b.len() < 128 {
+                let _ = std::fs::write(dir.join(f), b);
+            }
         }
     }
     info!("helper: nobody signed in, connecting to the Mac directly");
