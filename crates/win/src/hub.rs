@@ -2085,9 +2085,9 @@ pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
         "mac_bye" => crate::reach::bye(shared, v["why"].as_str().unwrap_or("")),
         "lockscreen" if !from_mac => crate::lockscreen::request(shared, v["on"].as_bool().unwrap_or(true)),
         "mac_wake" => {
-            if !crate::power::wake_mac(shared) {
-                shared.set_error(Some("Mac'in ağ adresi henüz bilinmiyor (bir kez bağlanması gerekiyor)".into()));
-            }
+            // Long enough to pair the Mac with this PC the first time.
+            crate::blewake::ask(shared, 120);
+            crate::power::wake_mac(shared);
         }
         "pair" => crate::net_host::pairing_answer(shared, v["accept"].as_bool().unwrap_or(false)),
         "detect" => shared.event(Event::DetectSources),

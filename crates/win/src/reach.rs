@@ -53,7 +53,7 @@ impl Gone {
     /// How long to wait for the Mac.  None: it cannot come by itself.
     fn patience(self) -> Option<Duration> {
         match self {
-            Gone::Sleep => Some(Duration::from_secs(20)),
+            Gone::Sleep => Some(Duration::from_secs(30)),
             Gone::Lost | Gone::Unknown => Some(Duration::from_secs(12)),
             Gone::Off | Gone::Quit => None,
         }
@@ -198,6 +198,9 @@ pub fn lit(sh: &Shared) -> Vec<String> {
 }
 
 fn nudge(sh: &Arc<Shared>) {
+    // A little longer than the time to the next nudge: Bluetooth goes away
+    // by itself once nobody waits any more.
+    crate::blewake::ask(sh, 4);
     crate::power::wake_mac(sh);
 }
 

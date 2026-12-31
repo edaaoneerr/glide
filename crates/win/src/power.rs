@@ -185,10 +185,10 @@ pub fn run(shared: Arc<Shared>) {
 /// Keep the Mac out of idle system sleep while the displays-off-together
 /// feature is on: the Mac's displays still go dark with Windows', and the
 /// Windows mouse wakes them.  A Mac in real sleep drops the connection and
-/// can only be woken over the network (best effort, see `wake_mac`).
+/// has to be woken over Bluetooth (`blewake`) or the network (`wake_mac`).
 pub fn keep_awake(_shared: &Arc<Shared>) -> bool {
-    // Always while connected: a Mac in real sleep cannot be woken from here
-    // (MacBooks on Wi-Fi ignore Wake-on-LAN); its displays still go dark.
+    // Always while connected: waking it from real sleep takes seconds and
+    // needs Bluetooth (`blewake`); its displays still go dark.
     true
 }
 
