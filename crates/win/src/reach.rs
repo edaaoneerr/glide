@@ -248,14 +248,16 @@ pub fn hold_back(sh: &Arc<Shared>, a: &Action) -> Option<Action> {
             lit: None,
         });
         nudge(sh);
-        sh.set_error(Some(
-            if g == Gone::Sleep {
-                pick(tr, "Waking the Mac…", "Mac uyandırılıyor…")
-            } else {
-                pick(tr, "Trying to reach the Mac…", "Mac'e ulaşılmaya çalışılıyor…")
-            }
-            .into(),
-        ));
+        let text = if g == Gone::Sleep {
+            pick(tr, "Waking the Mac…", "Mac uyandırılıyor…")
+        } else {
+            pick(tr, "Trying to reach the Mac…", "Mac'e ulaşılmaya çalışılıyor…")
+        };
+        sh.set_error(Some(text.into()));
+        // The panel shows it; with a shortcut nobody would see it there.
+        if !crate::panel::is_open() {
+            crate::tray::notify(sh, text.into());
+        }
     }
     (!now.sources.is_empty()).then_some(now)
 }
