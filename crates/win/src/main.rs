@@ -254,6 +254,7 @@ mod app {
         let cfg_path = dir.join("config.toml");
         if args.is_empty() {
             glide_core::logger::init(dir.clone());
+            std::panic::set_hook(Box::new(|p| error!("crash: {p}")));
             if crate::install::ensure_installed() {
                 return; // the installed copy was started instead
             }

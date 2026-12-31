@@ -29,7 +29,8 @@ const H: i32 = 640;
 struct Panel {
     hwnd: HWND,
     web: Option<wry::WebView>,
-    ctx: wry::WebContext,
+    /// Taken while the WebView is being created (see `open`).
+    ctx: Option<wry::WebContext>,
     backdrop: bool,
     shown_at: std::time::Instant,
 }
@@ -132,7 +133,7 @@ unsafe fn ensure_window() -> HWND {
         *p.borrow_mut() = Some(Panel {
             hwnd,
             web: None,
-            ctx: wry::WebContext::new(Some(dir)),
+            ctx: Some(wry::WebContext::new(Some(dir))),
             backdrop,
             shown_at: std::time::Instant::now(),
         })
@@ -162,21 +163,35 @@ unsafe fn place(hwnd: HWND) {
 }
 
 fn open(shared: &Arc<Shared>) {
-    crate::update::panel_opened(shared);
     SHARED.with(|s| *s.borrow_mut() = Some(shared.clone()));
     unsafe {
         let hwnd = ensure_window();
         place(hwnd);
         KillTimer(hwnd, TIMER_DROP);
+        if PANEL.with(|p| p.borrow().as_ref().is_some_and(|p| p.web.is_none())) {
+            // Creating the WebView runs a message loop: the tray's other
+            // messages (state refresh, a second click) are handled inside it
+            // and use PANEL too.  So PANEL must not be borrowed meanwhile.
+            let taken = PANEL.with(|p| p.borrow_mut().as_mut().and_then(|p| p.ctx.take().map(|c| (c, p.backdrop))));
+            let Some((mut ctx, backdrop)) = taken else { return }; // already being created
+            let web = build_web(hwnd, &mut ctx, backdrop);
+            PANEL.with(|p| {
+                if let Some(p) = p.borrow_mut().as_mut() {
+                    p.web = web;
+                    p.ctx = Some(ctx);
+                }
+            });
+        } else {
+            PANEL.with(|p| {
+                if let Some(w) = p.borrow().as_ref().and_then(|p| p.web.as_ref()) {
+                    let _ = w.set_visible(true);
+                }
+            });
+        }
         PANEL.with(|p| {
-            let mut p = p.borrow_mut();
-            let p = p.as_mut().unwrap();
-            if p.web.is_none() {
-                p.web = build_web(hwnd, &mut p.ctx, p.backdrop);
-            } else if let Some(w) = &p.web {
-                let _ = w.set_visible(true);
+            if let Some(p) = p.borrow_mut().as_mut() {
+                p.shown_at = std::time::Instant::now();
             }
-            p.shown_at = std::time::Instant::now();
         });
         resize_web(hwnd);
         ShowWindow(hwnd, SW_SHOW);
@@ -188,6 +203,7 @@ fn open(shared: &Arc<Shared>) {
         });
         SetTimer(hwnd, TIMER_TICK, 1000, None);
     }
+    crate::update::panel_opened(shared);
     push_state();
 }
 
@@ -304,11 +320,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             } else if wp == TIMER_DROP {
                 KillTimer(hwnd, TIMER_DROP);
                 if IsWindowVisible(hwnd) == 0 {
-                    PANEL.with(|p| {
-                        if let Some(p) = p.borrow_mut().as_mut() {
-                            p.web = None;
-                        }
-                    });
+                    // Dropped outside the borrow: closing it sends messages.
+                    let web = PANEL.with(|p| p.borrow_mut().as_mut().and_then(|p| p.web.take()));
+                    drop(web);
                     info!("panel webview released");
                 }
             }
