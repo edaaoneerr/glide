@@ -66,6 +66,8 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
     let mut win_dark_at: Option<Instant> = None;
     // ... and came back by hand: their monitors return to Windows.
     let mut win_back_at: Option<(Instant, Vec<String>)> = None;
+    // The Mac just connected: see `only_mac_visible`.
+    let mut met_mac: Option<Instant> = None;
 
     refresh_win_displays(&shared);
     crate::reach::start(&shared);
@@ -90,12 +92,14 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                     execute(&shared, &a);
                     note_own_switch();
                     woke_at = None; // the person chose: don't undo it
+                    met_mac = None;
                 }
             }
             Some(Event::Action(a)) => {
                 execute(&shared, &a);
                 note_own_switch();
                 woke_at = None;
+                met_mac = None;
             }
             Some(Event::ControlChanged(_)) => shared.tray_refresh(),
             Some(Event::Connected { name, peer }) => {
@@ -113,6 +117,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
                 crate::audio::apply(&shared);
                 // Inputs may have changed while the Mac was away.
                 mac_gone_at = None;
+                met_mac = Some(Instant::now());
                 MAC_DARK.store(false, Ordering::Relaxed);
                 MAC_LOCKED.store(false, Ordering::Relaxed);
                 crate::power::send_keep_awake(&shared);
@@ -240,6 +245,22 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
             }
         }
         pending_timeout(&shared);
+        if let Some(t) = met_mac {
+            // After a moment for the Mac's displays and whether they are lit.
+            if t.elapsed() >= Duration::from_secs(20) || !shared.connected() {
+                met_mac = None;
+            } else if t.elapsed() >= Duration::from_millis(1500) && only_mac_visible(&shared) {
+                met_mac = None;
+                use glide_core::layout::SourceOp;
+                execute(&shared, &Action {
+                    label: "every monitor shows the Mac".into(),
+                    sources: Vec::new(),
+                    control: glide_core::layout::ControlSpec::Mac,
+                    audio_output: SourceOp::Keep,
+                    audio_mic: SourceOp::Keep,
+                });
+            }
+        }
         if let Some(a) = crate::reach::tick(&shared) {
             execute(&shared, &a);
             note_own_switch();
@@ -753,6 +774,19 @@ fn cursor_monitor(shared: &Shared, w: &World) -> Option<(usize, f64, f64)> {
     let d = w.display_at(c, x, y)?;
     let m = w.monitor_of(c, &d.key)?;
     Some((m, (x - d.rect.x) / d.rect.w, (y - d.rect.y) / d.rect.h))
+}
+
+/// Windows has the mouse and keyboard, but every monitor shows the Mac.  So
+/// it is after Windows started (or the Mac came back) with the Mac on all
+/// monitors: no edge leads there, as the cursor is on no visible monitor.
+fn only_mac_visible(shared: &Shared) -> bool {
+    if shared.control() != Computer::Win || MAC_DARK.load(Ordering::Relaxed) {
+        return false;
+    }
+    let w = shared.world.lock().unwrap();
+    !w.displays[Computer::Win.idx()].is_empty()
+        && w.visible_displays(Computer::Win).is_empty()
+        && (0..w.monitors.len()).any(|i| w.mon_visible_on(Computer::Mac, i))
 }
 
 pub fn execute(shared: &Arc<Shared>, a: &Action) {
