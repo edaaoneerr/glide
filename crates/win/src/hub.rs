@@ -480,7 +480,7 @@ fn send_clip_rich(shared: &Arc<Shared>, d: glide_core::clip::ClipData) {
 
 /// Store monitor ids learned from per-input EDID variants in config.toml.
 fn persist_aliases(shared: &Arc<Shared>, learned: Vec<(usize, String)>) {
-    if learned.is_empty() {
+    if learned.is_empty() || crate::lockscreen::is_helper() {
         return;
     }
     let names: Vec<String> = {
@@ -1629,6 +1629,9 @@ pub fn push_mac_state(shared: &Arc<Shared>) {
 pub fn ui_command(shared: &Arc<Shared>, v: &serde_json::Value, from_mac: bool) {
     use glide_core::layout::{ControlSpec, SourceOp};
     let cmd = v["cmd"].as_str().unwrap_or("");
+    if crate::lockscreen::is_helper() && !matches!(cmd, "source" | "control" | "run" | "mac_active" | "mac_busy" | "mac_displays" | "mac_bye") {
+        return; // settings are changed only in the signed-in session
+    }
     let to_op = |s: &str| match s {
         "toggle" => SourceOp::Toggle,
         "mac" => SourceOp::Set(Computer::Mac),

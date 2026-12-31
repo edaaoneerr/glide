@@ -179,6 +179,9 @@ fn tx() -> &'static Mutex<Sender<Cmd>> {
 pub static MIC_TONE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 pub fn apply(shared: &Arc<Shared>) {
+    if crate::lockscreen::is_helper() {
+        return;
+    }
     let mut cfg = shared.cfg.read().unwrap().audio.clone();
     // Everything crosses over automatically: no settings.  The headset is
     // where it is plugged in (a Bluetooth headset on the Mac = on the Mac,
@@ -239,6 +242,9 @@ pub fn set_route(shared: &Arc<Shared>, output: SourceOp, mic: SourceOp) {
 
 /// Like `set_route`; `mode` sets the headset output directly ("win", "mac", "maconly").
 pub fn set_route_mode(shared: &Arc<Shared>, output: SourceOp, mic: SourceOp, mode: Option<&str>) {
+    if crate::lockscreen::is_helper() {
+        return;
+    }
     fn step(cur: &str, op: SourceOp) -> String {
         match op {
             SourceOp::Keep => cur.to_string(),
@@ -272,6 +278,9 @@ pub fn new_session() {
 }
 
 pub fn stop() {
+    if crate::lockscreen::is_helper() {
+        return;
+    }
     let _ = tx().lock().unwrap().send(Cmd::Stop);
 }
 
@@ -763,6 +772,9 @@ static INPUTS: Mutex<(Vec<String>, String)> = Mutex::new((Vec::new(), String::ne
 static OUTPUTS: Mutex<(Vec<String>, String)> = Mutex::new((Vec::new(), String::new()));
 
 pub fn list_inputs_async(shared: &Arc<Shared>) {
+    if crate::lockscreen::is_helper() {
+        return;
+    }
     let sh = shared.clone();
     std::thread::spawn(move || {
         let host = cpal::default_host();
@@ -815,6 +827,9 @@ fn mac_headset_line(shared: &Arc<Shared>) -> String {
 /// sent: its own process is left out).  The Mac reports what it received
 /// and played before and during.  Result: soundtest.txt.
 pub fn sound_selftest(shared: &Arc<Shared>) {
+    if crate::lockscreen::is_helper() {
+        return;
+    }
     use std::fmt::Write as _;
     let mut out = String::new();
     let host = cpal::default_host();
@@ -841,6 +856,9 @@ pub static MAC_OUTPUT: Mutex<String> = Mutex::new(String::new());
 /// output and microphone take its name on Windows ("Eda's AirPods Pro"),
 /// once per new headset (renaming needs one administrator prompt).
 pub fn mac_output(shared: &Arc<Shared>, name: String, bluetooth: bool) {
+    if crate::lockscreen::is_helper() {
+        return;
+    }
     *MAC_OUTPUT.lock().unwrap() = name.clone();
     if !bluetooth || name.trim().is_empty() {
         return;

@@ -60,6 +60,11 @@ pub fn is_connected() -> bool {
     get().out.lock().unwrap().is_some()
 }
 
+/// Windows' keyboard and mouse drive this Mac right now.
+pub fn control_here() -> bool {
+    try_get().is_some_and(|a| a.status.lock().unwrap().control_here)
+}
+
 /// Queue a message for the Windows host without blocking on TCP I/O (safe to
 /// call directly from high-priority CGEventTap callbacks).
 pub fn send(m: AgentMsg) {
@@ -280,7 +285,8 @@ pub fn run() {
             let _ = s.shutdown(std::net::Shutdown::Both);
         }
         std::thread::sleep(backoff);
-        backoff = (backoff * 2).min(Duration::from_secs(3));
+        let most = if crate::lock::just_woke() { Duration::from_millis(500) } else { Duration::from_secs(3) };
+        backoff = (backoff * 2).min(most);
     }
 }
 
@@ -402,6 +408,7 @@ fn handle(m: HostMsg) {
         HostMsg::Enter { x, y } => {
             crate::reverse::stop();
             a.inj.lock().unwrap().enter(x, y);
+            crate::lock::entered();
             set_status(|s| s.control_here = true);
         }
         HostMsg::Leave => {

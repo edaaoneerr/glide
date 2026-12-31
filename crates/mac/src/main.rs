@@ -19,6 +19,8 @@ mod ffi;
 #[cfg(target_os = "macos")]
 mod inject;
 #[cfg(target_os = "macos")]
+mod lock;
+#[cfg(target_os = "macos")]
 mod micbridge;
 #[cfg(target_os = "macos")]
 mod pairing;

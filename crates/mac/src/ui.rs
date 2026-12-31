@@ -187,6 +187,7 @@ unsafe extern "C" fn item_clicked(_this: Id, _cmd: Sel, item: Id) {
 
 pub fn quit() {
     let a = agent::get();
+    crate::lock::bye("quit");
     a.quitting.store(true, Ordering::Relaxed);
     crate::reverse::stop();
     a.inj.lock().unwrap().release_all();
@@ -439,6 +440,7 @@ pub fn run_app() {
                 info!("confine tap active");
             }
         }
+        crate::lock::watch_power();
         msg!((); app, "run");
     }
 }

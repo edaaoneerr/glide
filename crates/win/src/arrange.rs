@@ -24,6 +24,9 @@ static BUSY: Mutex<()> = Mutex::new(());
 const PRIMARY_ENABLED: bool = true;
 
 pub fn after_switch(shared: &Arc<Shared>) {
+    if crate::lockscreen::is_helper() {
+        return;
+    }
     let sh = shared.clone();
     std::thread::spawn(move || {
         let _g = BUSY.lock().unwrap();

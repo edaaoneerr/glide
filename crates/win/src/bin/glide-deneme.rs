@@ -19,6 +19,13 @@ mod ddc;
 mod displays;
 
 #[cfg(windows)]
+mod lockscreen {
+    pub fn is_helper() -> bool {
+        false
+    }
+}
+
+#[cfg(windows)]
 fn main() {
     use glide_core::info;
     use std::io::{BufRead, Write};

@@ -519,6 +519,9 @@ fn get_clipboard() -> Option<String> {
 }
 
 pub fn set_clipboard(text: &str) {
+    if crate::lockscreen::is_helper() {
+        return;
+    }
     let w: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         let owner = SHARED.get().map(|s| s.tray_hwnd.load(Ordering::Acquire)).unwrap_or(0);
@@ -611,6 +614,9 @@ fn get_clipboard_rich() -> Option<glide_core::clip::ClipData> {
 
 /// Put an image (and optional text) from the Mac on the clipboard.
 pub fn set_clipboard_rich(d: &glide_core::clip::ClipData) {
+    if crate::lockscreen::is_helper() {
+        return;
+    }
     use glide_core::clip::bmp_to_dib;
     unsafe {
         let owner = SHARED.get().map(|s| s.tray_hwnd.load(Ordering::Acquire)).unwrap_or(0);

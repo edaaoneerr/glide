@@ -41,6 +41,7 @@ pub fn watch_displays() {
         .name("display-watch".into())
         .spawn(|| loop {
             std::thread::sleep(Duration::from_secs(1));
+            crate::lock::tick(idle_secs(), agent::control_here());
             let asleep = displays_asleep() as u8;
             if REPORTED.load(Ordering::Relaxed) != asleep && agent::is_connected() {
                 REPORTED.store(asleep, Ordering::Relaxed);

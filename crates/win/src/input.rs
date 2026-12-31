@@ -92,6 +92,8 @@ struct State {
     prev_fg: HWND,
     last_edge_log: Instant,
     // reverse mode (Mac's own devices drive Windows)
+    /// The lock-screen helper has the devices (InputCmd::Suspend).
+    suspended: bool,
     reverse: bool,
     rev_pos: (f64, f64),
     rev_last_inject: Instant,
@@ -198,6 +200,7 @@ pub fn run(shared: Arc<Shared>) {
                 last_abs: None,
                 prev_fg: null_mut(),
                 last_edge_log: Instant::now(),
+                suspended: false,
                 reverse: false,
                 rev_pos: (0.0, 0.0),
                 rev_last_inject: Instant::now() - Duration::from_secs(1),
@@ -250,7 +253,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_INPUT_CMD => {
             let cmd = *Box::from_raw(lp as *mut InputCmd);
+            let suspended = with(|s| s.suspended).unwrap_or(false);
             match cmd {
+                InputCmd::Suspend => {
+                    with(suspend);
+                }
+                InputCmd::Resume { mac } => {
+                    with(|s| {
+                        s.suspended = false;
+                        refresh(s);
+                        if let Some((x, y)) = mac {
+                            go_remote(s, x, y);
+                        }
+                    });
+                }
+                InputCmd::Quit => PostQuitMessage(0),
+                _ if suspended => {}
                 InputCmd::GoRemote { x, y } => {
                     with(|s| go_remote(s, x, y));
                 }
@@ -275,7 +293,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 InputCmd::FromMac(m) => {
                     with(|s| from_mac(s, m));
                 }
-                InputCmd::Quit => PostQuitMessage(0),
             }
             0
         }
@@ -285,7 +302,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 unsafe extern "system" fn fg_event(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     with(|s| {
-        if !s.remote {
+        if !s.remote && !s.suspended {
             apply_clip(s);
         }
     });
@@ -389,7 +406,11 @@ fn apply_clip(s: &mut State) {
         match want {
             Some(r) => {
                 // Respect a clip set by a game/app (it is inside our region anyway).
-                if cur_is_free || cur_is_ours || !rect_inside(&cur, &r) {
+                // A clip with no area is not an app's: when the main display
+                // moves, Windows squeezes our own old clip to a line, and the
+                // cursor could never leave it.
+                let squeezed = cur.right - cur.left <= 1 || cur.bottom - cur.top <= 1;
+                if cur_is_free || cur_is_ours || squeezed || !rect_inside(&cur, &r) {
                     let ok = ClipCursor(&r);
                     if s.clip.map_or(true, |c| !rect_eq(&c, &r)) {
                         info!("clip -> ({},{})-({},{}) ok={ok}", r.left, r.top, r.right, r.bottom);
@@ -443,6 +464,45 @@ fn correct_hidden(s: &State, x: i32, y: i32) -> Option<(i32, i32)> {
 }
 
 // --------------------------------------------------------------- switching --
+
+/// Give the devices up without telling the Mac: whoever takes over (the
+/// lock-screen helper, or Glide itself after unlocking) carries on.
+fn suspend(s: &mut State) {
+    if s.suspended {
+        return;
+    }
+    flush_motion(s, true);
+    for hid in std::mem::take(&mut s.remote_down) {
+        s.shared.send(HostMsg::Key { hid, down: false, repeat: false });
+    }
+    if s.reverse {
+        stop_reverse(s, true);
+    }
+    blank_cursor(&s.shared, false);
+    unsafe {
+        if !s.mouse_hook.is_null() {
+            UnhookWindowsHookEx(s.mouse_hook);
+            s.mouse_hook = null_mut();
+        }
+        ClipCursor(null());
+        if s.remote {
+            restore_focus(s);
+        }
+    }
+    s.clip = None;
+    s.remote = false;
+    s.mod_bits = 0;
+    s.local_down.clear();
+    s.hotkey_swallow.clear();
+    s.mouse_swallow = 0;
+    s.push = 0;
+    s.disps.clear();
+    s.exits = false;
+    s.mouse_bindings = false;
+    update_raw(s);
+    s.suspended = true;
+    info!("input: handed over (lock screen)");
+}
 
 fn go_remote(s: &mut State, x: f64, y: f64) {
     if !s.shared.connected() {
@@ -529,6 +589,11 @@ pub fn blank_cursor(shared: &Shared, on: bool) {
     }
 }
 
+/// Back from the lock screen: whatever the helper did to the cursor is undone.
+pub fn restore_system_cursor() {
+    unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, null_mut(), 0) };
+}
+
 /// At start: restore the cursor if a previous run died while it was blank.
 pub fn restore_cursor_after_crash(shared: &Shared) {
     if shared.dir.join("cursor-hidden").exists() {
@@ -567,6 +632,9 @@ fn go_local(s: &mut State, point: Option<(i32, i32)>) {
 }
 
 unsafe fn take_focus(s: &mut State, x: i32, y: i32) {
+    if crate::lockscreen::is_helper() {
+        return; // the password box keeps its focus; the hook swallows the keys
+    }
     let fg = GetForegroundWindow();
     if fullscreen(fg) {
         // Never steal focus from a fullscreen game: it could minimise or

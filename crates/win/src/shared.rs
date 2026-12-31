@@ -54,6 +54,11 @@ pub enum InputCmd {
     Refresh,
     /// Edge push / input from the Mac's own devices (reverse direction).
     FromMac(AgentMsg),
+    /// Windows' lock screen is up: the lock-screen helper has the mouse and
+    /// keyboard now (see lockscreen.rs).  Let go of everything, silently.
+    Suspend,
+    /// ... and they are ours again; `mac`: carry on driving the Mac here.
+    Resume { mac: Option<(f64, f64)> },
     Quit,
 }
 
@@ -94,6 +99,30 @@ pub const WM_INPUT_CMD: u32 = 0x8000 + 1; // WM_APP + 1
 pub const WM_TRAY_REFRESH: u32 = 0x8000 + 2;
 
 impl Shared {
+    pub fn new(cfg: Config, bindings: Vec<Binding>, world: World, cfg_path: PathBuf, dir: PathBuf, hub: Sender<Event>) -> Shared {
+        Shared {
+            cfg_path,
+            dir,
+            cfg: RwLock::new(cfg),
+            bindings: RwLock::new(bindings),
+            world: Mutex::new(world),
+            win_displays: Mutex::new(Vec::new()),
+            control: AtomicU8::new(0),
+            out: Mutex::new(None),
+            peer: Mutex::new(None),
+            hub: Mutex::new(hub),
+            input_hwnd: AtomicIsize::new(0),
+            tray_hwnd: AtomicIsize::new(0),
+            mac_cursor: Mutex::new(None),
+            last_error: Mutex::new(None),
+            clipboard_echo: Mutex::new(None),
+            audio_note: Mutex::new(None),
+            stats: Stats::default(),
+            started: Instant::now(),
+            quitting: AtomicBool::new(false),
+        }
+    }
+
     pub fn control(&self) -> Computer {
         if self.control.load(Ordering::Acquire) == 1 {
             Computer::Mac
@@ -126,6 +155,13 @@ impl Shared {
     }
 
     pub fn input(&self, c: InputCmd) {
+        // While Windows is locked the helper on the lock screen does this.
+        let Some(c) = crate::lockscreen::relay(self, c) else { return };
+        self.input_here(c);
+    }
+
+    /// Like `input`, but always for this process' own input thread.
+    pub fn input_here(&self, c: InputCmd) {
         post_boxed(self.input_hwnd.load(Ordering::Acquire), WM_INPUT_CMD, c);
     }
 

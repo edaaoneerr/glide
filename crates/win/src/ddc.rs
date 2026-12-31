@@ -359,6 +359,8 @@ pub fn switch(d: &WinDisplay, methods: &[&SwitchCfg]) -> Result<String, String> 
         let r = match m.method.as_str() {
             "ddc" => ddc_set(d, m.vcp, m.value),
             "nvapi" => nvapi_set(d, m.vcp, m.value, m.source_addr),
+            // Never start programs from the lock screen (it runs as SYSTEM).
+            "command" if crate::lockscreen::is_helper() => Err("not on the lock screen".into()),
             "command" => run_command(&m.command, d),
             o => Err(format!("unknown method '{o}'")),
         };

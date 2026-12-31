@@ -31,6 +31,8 @@ mod input;
 #[cfg(windows)]
 mod install;
 #[cfg(windows)]
+mod lockscreen;
+#[cfg(windows)]
 mod mute;
 #[cfg(windows)]
 mod vcable;
@@ -50,7 +52,7 @@ mod tray;
 mod update;
 
 #[cfg(windows)]
-pub use app::{detected_config, quit, reload_config, save_state};
+pub use app::{detected_config, load_state, quit, reload_config, save_state};
 
 #[cfg(windows)]
 mod app {
@@ -59,8 +61,8 @@ mod app {
     use glide_core::layout::{Computer, World};
     use glide_core::{error, info, warn};
     use std::collections::BTreeMap;
-    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
-    use std::sync::{mpsc, Arc, Mutex, RwLock};
+    use std::sync::atomic::Ordering;
+    use std::sync::{mpsc, Arc};
     use std::time::Instant;
 
     fn attach_console() {
@@ -85,7 +87,7 @@ mod app {
         let _ = std::fs::write(state_path(&sh.dir), toml::to_string(&m).unwrap_or_default());
     }
 
-    fn load_state(dir: &std::path::Path, w: &mut World) {
+    pub fn load_state(dir: &std::path::Path, w: &mut World) {
         let Ok(s) = std::fs::read_to_string(state_path(dir)) else { return };
         let Ok(m) = toml::from_str::<BTreeMap<String, String>>(&s) else { return };
         for (name, src) in m {
@@ -241,6 +243,11 @@ mod app {
             args.clear();
             crate::install::wait_other(std::time::Duration::from_secs(15));
         }
+        // Lock-screen support (elevated installer, service, helper): these run
+        // as administrator or SYSTEM and never touch the user's files.
+        if crate::lockscreen::main(&args) {
+            return;
+        }
         let dir = config_dir();
         let cfg_path = dir.join("config.toml");
         if args.is_empty() {
@@ -348,29 +355,10 @@ mod app {
             warn!("config: {e}");
         }
         let mut world = World::new(cfg.monitors());
-        load_state(&dir, &mut world);
+        load_state(&crate::lockscreen::newest_state(&dir), &mut world);
         let (tx, rx) = mpsc::channel();
-        let shared = Arc::new(Shared {
-            cfg_path,
-            dir,
-            cfg: RwLock::new(cfg),
-            bindings: RwLock::new(bindings),
-            world: Mutex::new(world),
-            win_displays: Mutex::new(Vec::new()),
-            control: AtomicU8::new(0),
-            out: Mutex::new(None),
-            peer: Mutex::new(None),
-            hub: Mutex::new(tx),
-            input_hwnd: AtomicIsize::new(0),
-            tray_hwnd: AtomicIsize::new(0),
-            mac_cursor: Mutex::new(None),
-            last_error: Mutex::new(errs.first().cloned()),
-            clipboard_echo: Mutex::new(None),
-            audio_note: Mutex::new(None),
-            stats: Stats::default(),
-            started: Instant::now(),
-            quitting: AtomicBool::new(false),
-        });
+        let shared = Arc::new(Shared::new(cfg, bindings, world, cfg_path, dir, tx));
+        *shared.last_error.lock().unwrap() = errs.first().cloned();
 
         let s = shared.clone();
         let input = std::thread::Builder::new().name("input".into()).spawn(move || crate::input::run(s)).unwrap();
@@ -388,6 +376,7 @@ mod app {
         let s = shared.clone();
         std::thread::Builder::new().name("power".into()).spawn(move || crate::power::run(s)).unwrap();
 
+        crate::lockscreen::serve(shared.clone());
         crate::tray::run(shared.clone()); // returns on quit
         quit(&shared);
         crate::mute::restore_now();

@@ -229,7 +229,7 @@ impl Injector {
         CGEventSetIntegerValueField(e, kCGEventSourceUserData, crate::reverse::MAGIC);
         // When interacting with Glide's own open panel, post at the session tap
         // so macOS WindowServer does not stall on self-targeted HID injection.
-        let tap = if crate::panel::point_in_panel(self.pos.x, self.pos.y) {
+        let tap = if !crate::lock::locked() && crate::panel::point_in_panel(self.pos.x, self.pos.y) {
             kCGSessionEventTap
         } else {
             kCGHIDEventTap
@@ -412,7 +412,7 @@ impl Injector {
         let bit = 1u8 << (b - 1);
         // Clicking Glide's own menu bar icon via CGEventPost can deadlock
         // AppKit's status-item tracking loop; handle our own icon directly.
-        if down && (b == 1 || b == 2) && crate::panel::point_in_status_button(self.pos.x, self.pos.y) {
+        if down && (b == 1 || b == 2) && !crate::lock::locked() && crate::panel::point_in_status_button(self.pos.x, self.pos.y) {
             self.swallow_up |= bit;
             if b == 1 {
                 crate::panel::toggle_from_status_item();
