@@ -15,12 +15,12 @@ $ok = $true; $shown = $false
 foreach ($round in 1..3) {
   $p = Start-Process $Exe -PassThru
   Start-Sleep 7
-  $tray = [W]::FindWindow("glide_tray", $null)
+  $tray = [W]::FindWindow("glide_tray", [NullString]::Value)
   if ($tray -eq [IntPtr]::Zero) { "round ${round}: no tray window"; $ok = $false; break }
   [void][W]::PostMessage($tray, 0x8014, 0, 0)          # open the panel
   foreach ($i in 1..150) { [void][W]::PostMessage($tray, 0x8002, 0, 0); Start-Sleep -Milliseconds 20 }  # refreshes
   Start-Sleep 2
-  $panel = [W]::FindWindow("glide_panel", $null)
+  $panel = [W]::FindWindow("glide_panel", [NullString]::Value)
   $vis = [W]::IsWindowVisible($panel)
   "round ${round}: alive $(-not $p.HasExited), panel visible $vis"
   if ($vis) { $shown = $true }
