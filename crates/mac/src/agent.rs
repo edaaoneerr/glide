@@ -134,6 +134,9 @@ pub fn refresh_displays_only(send_now: bool) {
 
 /// Re-read displays (on start and on every display reconfiguration).
 pub fn refresh_displays(send_now: bool) {
+    if crate::engines::repairing() {
+        return;
+    }
     let a = get();
     let want = {
         let inj = a.inj.lock().unwrap();

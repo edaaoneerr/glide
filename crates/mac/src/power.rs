@@ -43,6 +43,9 @@ pub fn watch_displays() {
             std::thread::sleep(Duration::from_secs(1));
             crate::lock::tick(idle_secs(), agent::control_here());
             let asleep = displays_asleep() as u8;
+            if asleep == 0 {
+                crate::engines::tick();
+            }
             if REPORTED.load(Ordering::Relaxed) != asleep && agent::is_connected() {
                 REPORTED.store(asleep, Ordering::Relaxed);
                 info!("power: displays {}", if asleep == 1 { "asleep" } else { "awake" });

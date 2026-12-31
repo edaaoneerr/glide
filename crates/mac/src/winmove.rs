@@ -63,6 +63,9 @@ pub fn after_visible_change() {
     std::thread::spawn(|| {
         let _g = BUSY.lock().unwrap();
         std::thread::sleep(Duration::from_millis(400));
+        while crate::engines::repairing() {
+            std::thread::sleep(Duration::from_millis(200));
+        }
         let a = agent::get();
         let all = displays::enumerate();
         let old_main = all
