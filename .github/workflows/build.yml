@@ -10,6 +10,9 @@ on:
         description: "Publish this build as a GitHub release (Windows in-app updates pick it up)"
         type: boolean
         default: false
+      mac_runner:
+        description: "Mac runner (macos-15-intel when macos-latest is queued for long)"
+        default: macos-latest
       channel:
         description: "beta = pre-release, only offered to installs on the Beta channel (replaces the previous test build); stable = offered to everyone"
         type: choice
@@ -59,7 +62,8 @@ jobs:
           path: target/release/glide-deneme.exe
 
   macos:
-    runs-on: macos-latest
+    # macos-15-intel: when GitHub has no free arm64 Mac (the build is universal either way)
+    runs-on: ${{ inputs.mac_runner || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
