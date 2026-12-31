@@ -739,6 +739,7 @@ pub fn execute(shared: &Arc<Shared>, a: &Action) {
         crate::save_state(shared);
         let changed = defer_mac_switches(shared, changed);
         crate::reach::sent_to_mac(changed.iter().filter(|(_, c)| *c == Computer::Mac).map(|(i, _)| *i).collect());
+        check_mac_sees(shared, changed.iter().filter(|(_, c)| *c == Computer::Mac).map(|(i, _)| *i).collect());
         switch_monitors(shared, changed);
         crate::arrange::after_switch(shared);
     }
@@ -769,6 +770,60 @@ pub fn execute(shared: &Arc<Shared>, a: &Action) {
     }
     info!("action {} dispatched in {} us", a.label, t0.elapsed().as_micros());
     shared.tray_refresh();
+}
+
+/// How long the Mac gets to light a monitor it was just given.
+const MAC_SEES_WITHIN: Duration = Duration::from_secs(7);
+
+/// A Mac can have a monitor plugged in and still not drive it (another
+/// monitor holds both of its display engines): switched to the Mac it stays
+/// black.  A few seconds after a switch, take such a monitor back.
+fn check_mac_sees(shared: &Arc<Shared>, sent: Vec<usize>) {
+    if sent.is_empty() {
+        return;
+    }
+    let sh = shared.clone();
+    let gen = SWITCH_GEN.load(Ordering::Relaxed);
+    std::thread::spawn(move || {
+        std::thread::sleep(MAC_SEES_WITHIN);
+        if SWITCH_GEN.load(Ordering::Relaxed) != gen || !sh.connected() || MAC_DARK.load(Ordering::Relaxed) {
+            return;
+        }
+        let missing: Vec<(usize, String)> = {
+            let w = sh.world.lock().unwrap();
+            // Counted, not only matched by id: the Mac may know a monitor
+            // under an id Glide has not learned yet.
+            let lit = w.displays[Computer::Mac.idx()].iter().filter(|d| !d.builtin).count();
+            let given = (0..w.monitors.len()).filter(|&i| w.monitors[i].fixed.is_none() && w.sources[i] == Some(Computer::Mac)).count();
+            if lit >= given {
+                return;
+            }
+            sent.into_iter()
+                .filter(|&i| i < w.monitors.len() && w.sources[i] == Some(Computer::Mac) && w.display_of(Computer::Mac, i).is_none())
+                .map(|i| (i, w.monitors[i].name.clone()))
+                .collect()
+        };
+        if missing.is_empty() {
+            return;
+        }
+        use glide_core::layout::{ControlSpec, SourceOp};
+        warn!("the Mac does not drive {missing:?}: back to Windows");
+        let names = missing.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ");
+        sh.event(Event::Action(Action {
+            label: "not seen by the Mac".into(),
+            sources: missing.iter().map(|(i, _)| (*i, SourceOp::Set(Computer::Win))).collect(),
+            control: ControlSpec::Dynamic,
+            audio_output: SourceOp::Keep,
+            audio_mic: SourceOp::Keep,
+        }));
+        let text = if crate::tray::turkish(&sh) {
+            format!("Mac {names} monitörünü görmüyor. Monitör Windows'a geri alındı.")
+        } else {
+            format!("The Mac does not see {names}. The monitor went back to Windows.")
+        };
+        sh.set_error(Some(text.clone()));
+        crate::tray::notify(&sh, text);
+    });
 }
 
 fn switch_monitors(shared: &Arc<Shared>, changed: Vec<(usize, Computer)>) {

@@ -37,6 +37,7 @@ pub fn reset_report() {
 /// Tell Windows when the Mac's displays go dark or light up again (its
 /// monitors then switch inputs by themselves).  One cheap check a second.
 pub fn watch_displays() {
+    keep_awake(false);
     std::thread::Builder::new()
         .name("display-watch".into())
         .spawn(|| loop {
@@ -97,37 +98,46 @@ pub fn handle(on: bool, idle_needed: u32) {
 
 // ------------------------------------------------ system sleep control --
 
-static CAFFEINATE: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+/// The running assertion and whether it is the "connected" one.
+static CAFFEINATE: std::sync::Mutex<Option<(std::process::Child, bool)>> = std::sync::Mutex::new(None);
 
-/// Hold (or drop) an idle-system-sleep assertion while connected to
-/// Windows: `caffeinate -i -w <our pid>` (ends by itself if we exit).
-/// Displays still sleep normally / together with Windows'.
-pub fn keep_awake(on: bool) {
+/// Keep the Mac reachable, displays still sleep normally:
+/// * connected to Windows: no idle sleep (`caffeinate -i`);
+/// * not connected (Windows off or asleep): no idle sleep while the Mac is
+///   plugged in (`caffeinate -s` counts only on power, never on battery).
+///
+/// A sleeping MacBook cannot be woken over Wi-Fi, so a monitor could not be
+/// switched to it.  Sleep from the Apple menu still works.
+pub fn keep_awake(connected: bool) {
     let mut c = CAFFEINATE.lock().unwrap();
-    if on {
-        if let Some(ch) = c.as_mut() {
-            if matches!(ch.try_wait(), Ok(None)) {
-                return;
-            }
+    if let Some((ch, kind)) = c.as_mut() {
+        if *kind == connected && matches!(ch.try_wait(), Ok(None)) {
+            return;
         }
-        let pid = std::process::id().to_string();
-        match Command::new("/usr/bin/caffeinate").args(["-i", "-w", &pid]).spawn() {
-            Ok(ch) => {
-                info!("power: Mac kept out of idle sleep while connected");
-                *c = Some(ch);
-            }
-            Err(e) => glide_core::warn!("power: caffeinate failed: {e}"),
+    }
+    let pid = std::process::id().to_string();
+    let new = Command::new("/usr/bin/caffeinate").args([if connected { "-i" } else { "-s" }, "-w", &pid]).spawn();
+    // The new one is up before the old one ends: no gap to fall asleep in.
+    drop_assertion(&mut c);
+    match new {
+        Ok(ch) => {
+            info!("power: Mac kept out of idle sleep {}", if connected { "while connected" } else { "while plugged in" });
+            *c = Some((ch, connected));
         }
-    } else if let Some(mut ch) = c.take() {
+        Err(e) => glide_core::warn!("power: caffeinate failed: {e}"),
+    }
+}
+
+fn drop_assertion(c: &mut Option<(std::process::Child, bool)>) {
+    if let Some((mut ch, _)) = c.take() {
         let _ = ch.kill();
         let _ = ch.wait();
-        info!("power: Mac may idle-sleep again");
     }
 }
 
 /// Sleep now (Windows panel button).
 pub fn sleep_now() {
-    keep_awake(false);
+    drop_assertion(&mut CAFFEINATE.lock().unwrap());
     info!("power: sleeping now (asked by Windows)");
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_millis(300));
