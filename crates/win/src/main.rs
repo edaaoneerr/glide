@@ -15,6 +15,8 @@ mod audiotest;
 #[cfg(windows)]
 mod autostart;
 #[cfg(windows)]
+mod blehid;
+#[cfg(windows)]
 mod ddc;
 #[cfg(windows)]
 mod diag;

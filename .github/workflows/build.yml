@@ -47,6 +47,10 @@ jobs:
         with:
           name: glide-windows
           path: target/release/glide.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glide-deneme
+          path: target/release/glide-deneme.exe
 
   macos:
     runs-on: macos-latest
