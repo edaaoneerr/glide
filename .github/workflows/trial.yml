@@ -1,0 +1,21 @@
+# Puts the hardware trial program next to the current test build, so it can
+# be downloaded with a plain link.  Trial branch only; not for main.
+name: trial
+on:
+  push:
+    branches: [claude/project-thread-gce7u8]
+    paths: [.github/workflows/trial.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          gh run download 53048496561 -n glide-deneme -D out
+          (cd out && zip glide-deneme.zip glide-deneme.exe)
+          gh release upload v0.1.164 out/glide-deneme.exe out/glide-deneme.zip --clobber
