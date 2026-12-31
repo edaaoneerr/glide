@@ -96,6 +96,43 @@ pub fn start(sh: &Shared) {
     *GONE.lock().unwrap() = Some(g);
 }
 
+/// Does the computer behind the last connection no longer answer at all?
+/// (Glide being closed there does not count: then the Mac is still on.)
+/// Asked only while a monitor is believed to show a Mac that is not connected.
+pub fn silent(sh: &Shared) -> bool {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY};
+    let Ok(s) = std::fs::read_to_string(sh.dir.join("mac-hw.txt")) else { return true };
+    let Some(ip) = s.split_whitespace().nth(1).and_then(|i| i.parse::<std::net::Ipv4Addr>().ok()) else { return true };
+    let mut buf = [0u64; 32];
+    let data = [0u8; 8];
+    unsafe {
+        let h = IcmpCreateFile();
+        if h as isize == -1 {
+            return true;
+        }
+        let mut answered = false;
+        for _ in 0..2 {
+            let n = IcmpSendEcho(
+                h,
+                u32::from_ne_bytes(ip.octets()),
+                data.as_ptr() as _,
+                data.len() as u16,
+                std::ptr::null(),
+                buf.as_mut_ptr() as _,
+                std::mem::size_of_val(&buf) as u32,
+                400,
+            );
+            if n > 0 && (*(buf.as_ptr() as *const ICMP_ECHO_REPLY)).Status == 0 {
+                answered = true;
+                break;
+            }
+        }
+        IcmpCloseHandle(h);
+        info!("mac: {ip} {}", if answered { "still answers, its monitors stay" } else { "does not answer" });
+        !answered
+    }
+}
+
 /// For the panel: why the Mac is not here ("" while connected).
 pub fn why() -> &'static str {
     GONE.lock().unwrap().map(Gone::code).unwrap_or("")

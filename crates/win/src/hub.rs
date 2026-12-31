@@ -261,15 +261,20 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Event>) {
         }
         if let Some(t) = mac_gone_at {
             let on_mac = shared.world.lock().unwrap().sources.iter().any(|s| *s == Some(Computer::Mac));
-            if shared.connected() || !on_mac || t.elapsed() > Duration::from_secs(120) {
+            if shared.connected() || !on_mac {
                 mac_gone_at = None;
-            } else if t.elapsed() >= Duration::from_secs(10) {
+            } else if t.elapsed() >= Duration::from_secs(10) && gone_poll.elapsed() >= Duration::from_secs(5) {
                 // Short network hiccups reconnect within ~4 s.  Gone longer:
-                // its monitors show Windows by themselves; back to the Mac
+                // is the Mac itself gone, or only Glide on it (quit, update,
+                // restart of the app)?  A Mac that is on keeps its picture
+                // and its monitors stay on it: nothing moves.  Only a Mac
+                // that is really away loses them to Windows; they go back
                 // once it reports its displays lit again.
-                let _ = gone_poll;
-                mac_gone_at = None;
-                park_mac_monitors(&shared, true);
+                gone_poll = Instant::now();
+                if matches!(crate::reach::why(), "sleep" | "off") || crate::reach::silent(&shared) {
+                    mac_gone_at = None;
+                    park_mac_monitors(&shared, true);
+                }
             }
         }
         if poll > 0 && last_poll.elapsed() >= Duration::from_secs(poll) && own_switch_elapsed() > Duration::from_secs(4) {
@@ -981,20 +986,34 @@ fn park_win_monitors(shared: &Arc<Shared>) {
 /// The Mac's displays are lit: switch parked / waiting monitors to it.
 fn unpark_mac_monitors(shared: &Arc<Shared>) {
     note_wake();
-    let names: Vec<String> = std::mem::take(&mut *PARKED.lock().unwrap());
+    // They stay in PARKED until they are really back: a connection that
+    // drops again meanwhile must not make Glide forget them.
+    let names: Vec<String> = PARKED.lock().unwrap().clone();
     *PENDING_SINCE.lock().unwrap() = None;
     if names.is_empty() {
         return;
     }
-    let list: Vec<usize> = {
+    let (list, names): (Vec<usize>, Vec<String>) = {
         let w = shared.world.lock().unwrap();
-        names.iter().filter_map(|n| w.monitor_index(n)).collect()
+        names.into_iter().filter_map(|n| w.monitor_index(&n).map(|i| (i, n))).unzip()
     };
     info!("Mac awake: {:?} back to the Mac (switching, model follows once it took)", names);
-    let gen = SWITCH_GEN.load(Ordering::Relaxed);
-    for mi in list {
+    for (mi, name) in list.into_iter().zip(names) {
+        if SWITCHING_BACK.lock().unwrap().contains(&mi) {
+            continue; // on its way (it looks again before it gives up)
+        }
+        SWITCHING_BACK.lock().unwrap().push(mi);
         let sh = shared.clone();
-        std::thread::spawn(move || switch_back_to_mac(&sh, mi, gen));
+        std::thread::spawn(move || {
+            let _guard = SwitchBackGuard(mi);
+            let waits = || PARKED.lock().unwrap().contains(&name);
+            while waits() && sh.connected() && !MAC_DARK.load(Ordering::Relaxed) {
+                let gen = SWITCH_GEN.load(Ordering::Relaxed);
+                if switch_back_to_mac(&sh, mi, gen, &name) {
+                    break;
+                }
+            }
+        });
     }
 }
 
@@ -1016,9 +1035,10 @@ impl Drop for SwitchBackGuard {
 ///    leaving their internal VCP 0x60 register at the old Mac code (15); a
 ///    plain `VCP 0x60 = 15` write is then ignored as a no-op!  Bouncing
 ///    `Win -> 600 ms -> Mac` forces the monitor firmware to re-select Mac.
-fn switch_back_to_mac(shared: &Arc<Shared>, mi: usize, gen: u32) {
-    SWITCHING_BACK.lock().unwrap().push(mi);
-    let _guard = SwitchBackGuard(mi);
+///
+/// Returns false if it was interrupted before the monitor switched.
+fn switch_back_to_mac(shared: &Arc<Shared>, mi: usize, gen: u32, name: &str) -> bool {
+    let done = || PARKED.lock().unwrap().retain(|n| n != name);
     let still_wanted = |sh: &Arc<Shared>| {
         // The person moved monitors meanwhile, or the Mac left / went dark.
         SWITCH_GEN.load(Ordering::Relaxed) == gen && sh.connected() && !MAC_DARK.load(Ordering::Relaxed)
@@ -1037,7 +1057,7 @@ fn switch_back_to_mac(shared: &Arc<Shared>, mi: usize, gen: u32) {
             std::thread::sleep(Duration::from_millis(1200));
         }
         if !still_wanted(shared) {
-            return;
+            return false;
         }
         note_own_switch();
         if need_bounce {
@@ -1045,7 +1065,7 @@ fn switch_back_to_mac(shared: &Arc<Shared>, mi: usize, gen: u32) {
                 Ok(_) => {
                     std::thread::sleep(Duration::from_millis(600));
                     if !still_wanted(shared) {
-                        return;
+                        return false;
                     }
                     note_own_switch();
                     match switch_one_native(shared, mi, Computer::Mac) {
@@ -1076,15 +1096,17 @@ fn switch_back_to_mac(shared: &Arc<Shared>, mi: usize, gen: u32) {
     }
     if !took {
         if !still_wanted(shared) {
-            return;
+            return false;
         }
+        done();
         error!("monitor {mi}: could not switch back to the Mac; it stays on Windows");
         shared.set_error(Some("Monitör Mac'e geri alınamadı".into()));
-        return;
+        return true;
     }
     if !still_wanted(shared) {
-        return;
+        return false;
     }
+    done();
     {
         let mut w = shared.world.lock().unwrap();
         if let Some(s) = w.sources.get_mut(mi) {
@@ -1098,7 +1120,7 @@ fn switch_back_to_mac(shared: &Arc<Shared>, mi: usize, gen: u32) {
     // Settled: verify with standard read-only DDC VCP 0x60 if supported.
     std::thread::sleep(Duration::from_millis(2500));
     if !still_wanted(shared) {
-        return;
+        return true;
     }
     match read_actual_source(shared, mi) {
         Some(Computer::Mac) => {
@@ -1109,7 +1131,7 @@ fn switch_back_to_mac(shared: &Arc<Shared>, mi: usize, gen: u32) {
             let mut confirmed = false;
             for retry in 1..=2 {
                 if !still_wanted(shared) {
-                    return;
+                    return true;
                 }
                 note_own_switch();
                 if need_bounce {
@@ -1145,6 +1167,7 @@ fn switch_back_to_mac(shared: &Arc<Shared>, mi: usize, gen: u32) {
             }
         }
     }
+    true
 }
 
 /// True if this monitor's switch to `to` uses standard DDC/CI (`VCP 0x60`).
