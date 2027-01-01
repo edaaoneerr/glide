@@ -45,6 +45,7 @@ pub fn watch_displays() {
             std::thread::sleep(Duration::from_secs(1));
             crate::lock::tick(idle_secs(), agent::control_here());
             let asleep = displays_asleep() as u8;
+            stay_lit(asleep == 1);
             // In case the wake-up message never came.
             let slept = *RESTING.lock().unwrap();
             if asleep == 0 && slept.is_some_and(|t| t.elapsed() > Duration::from_secs(5)) {
@@ -57,6 +58,46 @@ pub fn watch_displays() {
             }
         })
         .ok();
+}
+
+/// How long an untouched lock screen stays lit.
+const LOCK_SCREEN: Duration = Duration::from_secs(600);
+
+/// A locked Mac turns its displays off after about 30 seconds, whatever the
+/// display-sleep setting says.  The monitor then leaves the Mac although
+/// somebody just switched to it to type the password.  So while it is locked
+/// and a monitor shows the Mac, its displays are kept on for a while.
+fn stay_lit(asleep: bool) {
+    static HELD: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+    static SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let shown = !asleep && crate::lock::locked() && agent::is_connected() && agent::shows_mac() && RESTING.lock().unwrap().is_none();
+    let mut since = SINCE.lock().unwrap();
+    if !shown {
+        *since = None;
+    }
+    // Counts from the moment it came up or from the last input.
+    let want = shown && {
+        let t = since.get_or_insert_with(std::time::Instant::now).elapsed();
+        t.min(Duration::from_secs_f64(idle_secs().max(0.0))) < LOCK_SCREEN
+    };
+    let mut held = HELD.lock().unwrap();
+    if want == held.is_some() {
+        return;
+    }
+    if let Some(mut c) = held.take() {
+        let _ = c.kill();
+        let _ = c.wait();
+        info!("power: lock screen may go dark again");
+        return;
+    }
+    let pid = std::process::id().to_string();
+    match Command::new("/usr/bin/caffeinate").args(["-d", "-w", &pid]).spawn() {
+        Ok(c) => {
+            info!("power: lock screen kept lit, a monitor shows the Mac");
+            *held = Some(c);
+        }
+        Err(e) => glide_core::warn!("power: caffeinate failed: {e}"),
+    }
 }
 
 static SLEPT: AtomicBool = AtomicBool::new(false);

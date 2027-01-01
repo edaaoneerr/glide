@@ -171,6 +171,10 @@ pub struct MacOpts {
     pub primary_follows: bool,
     /// Move windows off displays that show Windows, and back later.
     pub move_windows: bool,
+    /// A fast monitor (about 4K 240 Hz or 1440p 480 Hz and up) can take both
+    /// display engines of a Mac and leave the next monitor dark.  Once that
+    /// happened, hide its fastest modes from macOS so that both work.
+    pub share_engines: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -302,7 +306,7 @@ impl Default for MacOpts {
     fn default() -> Self {
         // `primary` empty: learned once from the display that is main while
         // every monitor is visible (see `learn_primary`).
-        MacOpts { swap_iso_keys: false, keyboard_type: 41, remap: BTreeMap::new(), confine_local_cursor: true, primary: String::new(), primary_follows: true, move_windows: true }
+        MacOpts { swap_iso_keys: false, keyboard_type: 41, remap: BTreeMap::new(), confine_local_cursor: true, primary: String::new(), primary_follows: true, move_windows: true, share_engines: true }
     }
 }
 

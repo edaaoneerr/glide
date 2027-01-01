@@ -65,6 +65,11 @@ pub fn control_here() -> bool {
     try_get().is_some_and(|a| a.status.lock().unwrap().control_here)
 }
 
+/// Windows says that at least one monitor shows this Mac right now.
+pub fn shows_mac() -> bool {
+    try_get().is_some_and(|a| !a.inj.lock().unwrap().visible.is_empty())
+}
+
 /// Queue a message for the Windows host without blocking on TCP I/O (safe to
 /// call directly from high-priority CGEventTap callbacks).
 pub fn send(m: AgentMsg) {

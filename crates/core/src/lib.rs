@@ -12,6 +12,7 @@ pub mod audio;
 pub mod clip;
 pub mod config;
 pub mod edid;
+pub mod engines;
 pub mod hotkey;
 pub mod keymap;
 pub mod layout;

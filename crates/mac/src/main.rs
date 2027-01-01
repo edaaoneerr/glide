@@ -14,6 +14,8 @@ mod clipboard;
 #[cfg(target_os = "macos")]
 mod displays;
 #[cfg(target_os = "macos")]
+mod engines;
+#[cfg(target_os = "macos")]
 #[macro_use]
 mod ffi;
 #[cfg(target_os = "macos")]
@@ -107,6 +109,7 @@ pub fn diag() -> String {
     for d in displays::enumerate() {
         let _ = writeln!(s, "display {} id {} {:?} scale {} builtin {}", d.os.key, d.id, d.os.rect, d.os.scale, d.os.builtin);
     }
+    s.push_str(&engines::report());
     unsafe {
         let e = ffi::CGEventCreate(std::ptr::null_mut());
         let p = ffi::CGEventGetLocation(e);
@@ -157,6 +160,14 @@ fn main() {
             print!("{}", diag());
             return;
         }
+        Some("--engines") => {
+            print!("{}", engines::report());
+            return;
+        }
+        Some("--engines-reset") => {
+            print!("{}", engines::reset(&dir));
+            return;
+        }
         Some("--set-key") if args.len() == 2 => {
             if let Err(e) = glide_core::net::parse_key(&args[1]) {
                 eprintln!("{e}");
@@ -174,7 +185,7 @@ fn main() {
             return;
         }
         Some(a) if !a.starts_with("-psn") => {
-            println!("glide-mac [--diag | --set-key <anahtar> | --set-host <ip:port> | --version]");
+            println!("glide-mac [--diag | --engines | --engines-reset | --set-key <anahtar> | --set-host <ip:port> | --version]");
             return;
         }
         _ => {}
@@ -191,6 +202,9 @@ fn main() {
     }
     if !ui::accessibility_ok(true) {
         glide_core::warn!("Accessibility permission missing; prompting");
+    }
+    if cfg.mac.share_engines {
+        engines::watch(&dir);
     }
     agent::init(cfg, cfg_path, dir);
     std::thread::Builder::new().name("net".into()).spawn(agent::run).unwrap();
