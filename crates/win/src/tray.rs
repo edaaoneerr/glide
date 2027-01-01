@@ -492,6 +492,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             0
         }
+        // Windows is really going (every program agreed).  It waits up to
+        // 5 s for the answer, so the monitors switch before this returns.
+        WM_ENDSESSION if wp != 0 => {
+            if let Some(sh) = sh {
+                crate::hub::session_ending(sh, lp as u32);
+            }
+            0
+        }
         WM_DESTROY => {
             PostQuitMessage(0);
             0

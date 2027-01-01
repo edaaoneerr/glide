@@ -776,6 +776,81 @@ fn cursor_monitor(shared: &Shared, w: &World) -> Option<(usize, f64, f64)> {
     Some((m, (x - d.rect.x) / d.rect.w, (y - d.rect.y) / d.rect.h))
 }
 
+/// Is this a restart?  Windows does not say so in its message; Winlogon notes
+/// the flags of the shutdown it was asked for (those of InitiateShutdown:
+/// 4 = restart, 8 = power off).  Undocumented, so only a fresh and clear note
+/// counts; anything else is taken for a shutdown.
+fn restarting() -> bool {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Registry::*;
+    use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let ticks = |f: &FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
+    unsafe {
+        let mut k: HKEY = std::ptr::null_mut();
+        let path = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon");
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_READ | KEY_WOW64_64KEY, &mut k) != 0 {
+            return false;
+        }
+        let (mut v, mut size) = (0u32, 4u32);
+        let got = RegGetValueW(k, std::ptr::null(), wide("ShutdownFlags").as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut v as *mut _ as _, &mut size) == 0;
+        let (mut at, mut now): (FILETIME, FILETIME) = (std::mem::zeroed(), std::mem::zeroed());
+        use std::ptr::{null, null_mut as n};
+        RegQueryInfoKeyW(k, n(), n(), null(), n(), n(), n(), n(), n(), n(), n(), &mut at);
+        RegCloseKey(k);
+        GetSystemTimeAsFileTime(&mut now);
+        let age = ticks(&now).saturating_sub(ticks(&at)) / 10_000_000;
+        info!("session end: shutdown flags {:?}, noted {age} s ago", got.then(|| format!("{v:#x}")));
+        got && age < 120 && v & 4 != 0 && v & 8 == 0
+    }
+}
+
+/// Windows shuts down while the Mac is lit: its monitors go to the Mac now,
+/// and that is remembered, so the next start finds mouse and keyboard there.
+/// After a restart the person usually goes on with Windows: nothing moves.
+/// Runs on the window thread; Windows waits for it.
+pub fn session_ending(shared: &Arc<Shared>, flags: u32) {
+    const CLOSEAPP: u32 = 0x1;
+    const LOGOFF: u32 = 0x8000_0000;
+    info!("Windows ends the session (flags {flags:#x})");
+    if flags & (CLOSEAPP | LOGOFF) != 0 || restarting() {
+        return;
+    }
+    if !shared.connected() || MAC_DARK.load(Ordering::Relaxed) {
+        info!("session end: no Mac picture, monitors stay");
+        return;
+    }
+    let give: Vec<usize> = {
+        let w = shared.world.lock().unwrap();
+        (0..w.monitors.len())
+            .filter(|&i| w.monitors[i].fixed.is_none() && w.sources[i] == Some(Computer::Win) && w.display_of(Computer::Mac, i).is_some())
+            .collect()
+    };
+    if give.is_empty() {
+        return;
+    }
+    SWITCH_GEN.fetch_add(1, Ordering::Relaxed);
+    let t = Instant::now();
+    let (tx, rx) = std::sync::mpsc::channel();
+    for &i in &give {
+        let (sh, tx) = (shared.clone(), tx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send((i, switch_one(&sh, i, Computer::Mac)));
+        });
+    }
+    drop(tx);
+    while let Ok((i, r)) = rx.recv_timeout(Duration::from_millis(3500).saturating_sub(t.elapsed())) {
+        info!("session end: monitor {i} -> Mac {r:?} after {} ms", t.elapsed().as_millis());
+        if r.is_ok() {
+            // Saved one by one: Windows may not wait for the rest.
+            shared.world.lock().unwrap().sources[i] = Some(Computer::Mac);
+            crate::save_state(shared);
+        }
+    }
+    // Nothing may move them any more.
+    crate::quit(shared);
+}
+
 /// Windows has the mouse and keyboard, but every monitor shows the Mac.  So
 /// it is after Windows started (or the Mac came back) with the Mac on all
 /// monitors: no edge leads there, as the cursor is on no visible monitor.
