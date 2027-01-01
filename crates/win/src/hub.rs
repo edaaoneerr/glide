@@ -776,33 +776,62 @@ fn cursor_monitor(shared: &Shared, w: &World) -> Option<(usize, f64, f64)> {
     Some((m, (x - d.rect.x) / d.rect.w, (y - d.rect.y) / d.rect.h))
 }
 
-/// Is this a restart?  Windows does not say so in its message; Winlogon notes
-/// the flags of the shutdown it was asked for (those of InitiateShutdown:
-/// 4 = restart, 8 = power off).  Undocumented, so only a fresh and clear note
-/// counts; anything else is taken for a shutdown.
+/// Is this a restart?  Windows does not say so in its message, but it notes
+/// every shutdown in the System log when it is asked for (User32, event 1074;
+/// its fifth value is "restart" or "power off" in Windows' language).
+/// Anything unclear is taken for a shutdown.
 fn restarting() -> bool {
-    use windows_sys::Win32::Foundation::FILETIME;
-    use windows_sys::Win32::System::Registry::*;
-    use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
-    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    let ticks = |f: &FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
-    unsafe {
-        let mut k: HKEY = std::ptr::null_mut();
-        let path = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon");
-        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_READ | KEY_WOW64_64KEY, &mut k) != 0 {
-            return false;
+    let t = Instant::now();
+    // The note can come a moment after the message.
+    let what = loop {
+        let w = shutdown_note();
+        if w.is_some() || t.elapsed() > Duration::from_millis(600) {
+            break w;
         }
-        let (mut v, mut size) = (0u32, 4u32);
-        let got = RegGetValueW(k, std::ptr::null(), wide("ShutdownFlags").as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut v as *mut _ as _, &mut size) == 0;
-        let (mut at, mut now): (FILETIME, FILETIME) = (std::mem::zeroed(), std::mem::zeroed());
-        use std::ptr::{null, null_mut as n};
-        RegQueryInfoKeyW(k, n(), n(), null(), n(), n(), n(), n(), n(), n(), n(), &mut at);
-        RegCloseKey(k);
-        GetSystemTimeAsFileTime(&mut now);
-        let age = ticks(&now).saturating_sub(ticks(&at)) / 10_000_000;
-        info!("session end: shutdown flags {:?}, noted {age} s ago", got.then(|| format!("{v:#x}")));
-        got && age < 120 && v & 4 != 0 && v & 8 == 0
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    info!("session end: Windows notes {what:?} ({} ms)", t.elapsed().as_millis());
+    what.is_some_and(|w| is_restart(&w))
+}
+
+fn is_restart(what: &str) -> bool {
+    let w = what.to_lowercase();
+    ["restart", "reboot", "yeniden"].iter().any(|k| w.contains(k))
+}
+
+/// Value five of the newest event 1074 of the last ten minutes.
+fn shutdown_note() -> Option<String> {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::System::EventLog::*;
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (log, q) = (wide("System"), wide("*[System[Provider[@Name='User32'] and EventID=1074 and TimeCreated[timediff(@SystemTime) <= 600000]]]"));
+    unsafe {
+        let r = EvtQuery(0, log.as_ptr(), q.as_ptr(), EvtQueryChannelPath | EvtQueryReverseDirection);
+        if r == 0 {
+            return None;
+        }
+        let (mut ev, mut n) = (0isize, 0u32);
+        let got = EvtNext(r, 1, &mut ev, 200, 0, &mut n) != 0 && n == 1;
+        let mut xml = None;
+        if got {
+            let (mut used, mut props) = (0u32, 0u32);
+            EvtRender(0, ev, EvtRenderEventXml, 0, null_mut(), &mut used, &mut props);
+            let mut b = vec![0u16; used as usize / 2 + 1];
+            if EvtRender(0, ev, EvtRenderEventXml, (b.len() * 2) as u32, b.as_mut_ptr() as _, &mut used, &mut props) != 0 {
+                xml = Some(String::from_utf16_lossy(&b));
+            }
+            EvtClose(ev);
+        }
+        EvtClose(r);
+        note_value(&xml?)
     }
+}
+
+fn note_value(xml: &str) -> Option<String> {
+    let at = xml.find("param5")?;
+    let rest = &xml[at..];
+    let (from, to) = (rest.find('>')? + 1, rest.find("</")?);
+    (from <= to).then(|| rest[from..to].trim().to_string())
 }
 
 /// Windows shuts down while the Mac is lit: its monitors go to the Mac now,
@@ -2352,4 +2381,19 @@ fn selftest_cursor(shared: &Arc<Shared>) {
     let _ = writeln!(out, "result: {ok}/10 OK");
     info!("cursor self-test: {ok}/10 OK");
     let _ = std::fs::write(shared.dir.join("selftest.txt"), out);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_is_told_from_shutdown() {
+        let xml = |v: &str| format!("<Event><EventData><Data Name='param4'>0x0</Data><Data Name='param5'>{v}</Data><Data Name='param6'></Data></EventData></Event>");
+        assert!(is_restart(&note_value(&xml("restart")).unwrap()));
+        assert!(is_restart(&note_value(&xml("Yeniden başlat")).unwrap()));
+        assert!(!is_restart(&note_value(&xml("power off")).unwrap()));
+        assert!(!is_restart(&note_value(&xml("gücü kapat")).unwrap()));
+        assert!(note_value("<Event/>").is_none());
+    }
 }
